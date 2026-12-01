@@ -10,18 +10,37 @@ lattice geometry is expressed purely as an adjacency structure handed to that ru
 
 See `latticelife_rebuild_spec_v1.0.md` (in the legacy repo) for the full rebuild specification.
 
+**Findings so far.** Experiments run on LatticeLife have produced exact period laws for its parity
+rules, and proofs of several of them. They have also produced a registered atlas of 42 linear rules
+across the three lattices, tested again on hundreds of rules nobody had computed, and a logarithmic
+settling-time law with universal fluctuations. Each was tested by predictions written down before
+the runs. See [What has been found with it](#what-has-been-found-with-it).
+
 ## What it does
 
 - **Three lattices, one rule.** Square grids with 8 neighbours, hexagon grids with 6, and
   triangle grids with 3 (edge) or 12 (edge+vertex), wrapped into a torus or bounded. A shape is
   an adjacency array (`docs/adjacency.md`); the update rule never knows which one it was given.
 - **Up to ten species** on one grid, each with its own outer-totalistic `B/S` rule, competing
-  for cells.
+  for cells. Who is born where two species could be is a setting, the **tie-break**: a random
+  draw, nobody, the locally stronger species, or a draw weighted by local strength.
 - **An interactive app** with live editing by clicking, a population chart per species, alerts
   for a sudden population crash and for stasis, and a 3D view of the wrapped grid on its torus.
 - **Headless instruments.** `autorun` records every generation of batches of sessions to
   SQLite, `discover` runs a (mu+lambda) search for rules near criticality, and `census`,
-  `sweep` and `soup` give exact periods, phase diagrams and object catalogues per lattice.
+  `sweep`, `soup` and `damage` give exact periods, phase diagrams, object catalogues and damage
+  spreading per lattice. `observe` turns their records into numbers with intervals, and says
+  when a number is only a bound.
+- **A stable library interface.** Other projects drive the experiments from Python, as the
+  law-discovery loop lattice-lab ([polylabs-research.net](https://polylabs-research.net)) does: sessions,
+  sweeps, census, damage, and observables. The observables cover settling times, survival, event
+  times (exact or censored), whole damage curves per seed, object sizes, counts over time, and
+  local transients (when each block of the torus enters the soup's final cycle).
+  `experiments.coarse` zooms out: block projections of a torus, and a closure test of whether
+  a rule on the blocks predicts the zoomed-out run.
+  `experiments.competition` runs several species from a start with chosen shares, under a
+  chosen tie-break, and records what each did.
+  The names are pinned by tests, and any change to them is noted in `docs/CHANGELOG.md`.
 
 ## Screenshots
 
@@ -70,14 +89,103 @@ uv run python -m latticelife.cli discover --minutes 30                 # (mu+lam
 uv run python -m latticelife.cli census --shape hexagon --rules dual   # every rule's exact fate
 uv run python -m latticelife.cli sweep --shape hexagon --rule B2/S34 --grid 16 32 64
 uv run python -m latticelife.cli soup --shape hexagon --rule B2/S34    # objects soups leave
+uv run python -m latticelife.cli damage --shape hexagon --rule B2/S34  # damage spreading
+uv run python -m latticelife.cli observe transient out/sweep-hexagon-B2S34.jsonl
 ```
 
-`census`, `sweep` and `soup` are the mathematics experiments: exact periods, phase diagrams and
-object catalogues per lattice, written as JSONL and resumable. See `docs/experiments.md`.
+`census`, `sweep`, `soup` and `damage` are the mathematics experiments: exact periods, phase
+diagrams, object catalogues and damage spreading per lattice, on square or rectangular tori
+(`--grid 24x26`), written as JSONL and resumable. `observe` turns their records into numbers with
+intervals and says when a number is only a bound. It reports settling time, survival, damage,
+the time to a first repeat or to extinction (exact or a bound), every seed's damage curve, and
+object sizes. See `docs/experiments.md`; the interface other projects use is kept stable and
+changes are noted in `docs/CHANGELOG.md`.
 
 3D torus rendering (the `V` key in `ui`) needs the optional extra: `uv sync --extra torus`.
 
 Requires Python 3.12 or 3.13: the locked pygame and moderngl releases ship wheels for those only.
+
+## What has been found with it
+
+lattice-lab ([polylabs-research.net](https://polylabs-research.net)) runs LatticeLife experiments, fits
+laws to them with [Kepler](https://github.com/PolyLabs-research/kepler), and registers each law's
+predictions before the runs that test them. Each prediction goes in a hash-chained ledger that is
+committed and pushed first, so the order can be checked: `uv run lattice-lab verify --lab
+<study>` in lattice-lab.
+
+| Finding | Status | Write-up |
+| --- | --- | --- |
+| Period of the square parity rule, B1357/S1357 | confirmed in advance at every n up to 200; proved for odd parts up to 999 except ten | [parity.html](https://polylabs-research.net/parity.html) |
+| Period of the hexagon parity rule, B135/S135 | the first law was refuted at 3 sizes; the corrected law was confirmed at 100 and **proved for every even n** | [parity.html](https://polylabs-research.net/parity.html) |
+| Periods of the triangle parity rules | confirmed at 154 sizes; the factor 2 * 2^v(n) is proved; the odd part is checked by machine for odd parts up to 999 except ten | [parity.html](https://polylabs-research.net/parity.html) |
+| Periods of 42 linear rules built from neighbour shells, 38 never studied | Kepler's laws confirmed blind at 1,930 (rule, size) pairs, then at 624 harder ones up to n = 400 | [atlas.html](https://polylabs-research.net/atlas.html) |
+| "A rule that factors into 1D passes has a 1D period; any other reaches the full bound" | registered and **refuted**: 7 of 113 predictions failed. The failures showed two more mechanisms, perfect cubes and dilations, then predicted exactly | [atlas.html](https://polylabs-research.net/atlas.html) |
+| The refined statement, on 344 rules nobody has computed | registered and **refuted**: 43 of 11,358 predictions failed (0.4%); every cube and dilation held; the failures showed a third mechanism, then predicted it exactly | [atlas.html](https://polylabs-research.net/atlas.html) |
+| Settling time of B2/S34 soups on the hexagon | the logarithmic law was replicated on tori up to 1024; across eight random rules on four lattice types, the fluctuations have one shape (extreme-value statistics) | [settling.html](https://polylabs-research.net/settling.html) |
+| Births under B1357/S1357 | cumulative births are always even: found in data, then proved | in lattice-lab, private for now |
+
+Where things stand, and what is open, is on the site,
+[polylabs-research.net](https://polylabs-research.net). lattice-lab's repository is private for now.
+
+In more detail:
+
+- **Periods of the parity rules**, where each cell becomes the parity of its live neighbours. The
+  rules are B1357/S1357 on the square lattice, B135/S135 on the hexagon, and B13/S13 and
+  B1,3,...,11/S1,3,...,11 on the triangle. On an n x n torus, write n = 2^v(n) m with m odd.
+  - *Square:* the period is 2^v(n) (2^sord(m) - 1) when n is not a power of 2, where sord(m) is
+    the least j with 2^j = +-1 modulo m.
+  - *Triangles:* for m >= 3, both rules have period 2 * 2^v(n) (2^sord(m) - 1).
+  - *Hexagon:* the rule shares the shortfalls of the 1D rule 90, because two hexagon generations
+    are three passes of rule 90, one along each lattice direction. For m >= 5 its period is
+    2 * 2^v(n) times rule 90's on m cells.
+
+  These laws were found from simulations. They were then confirmed in advance at hundreds of
+  sizes by an exact algebraic engine; the hexagon's came after a first law was refuted at three
+  sizes. Before it was used, the engine reproduced LatticeLife's one-step adjacency cell for
+  cell and its simulated periods. The hexagon's law is proved for every even n. The others are
+  proved for every n whose odd part is at most 999, except ten odd parts, with one step
+  checked by machine. See the site's
+  [parity.html](https://polylabs-research.net/parity.html)
+  and
+  [proofs.html](https://polylabs-research.net/proofs.html).
+- **Other linear rules.** The parity rules extend to every set of symmetric neighbour shells on
+  the three lattices: 42 rules, eight of which LatticeLife's rule strings can express (for
+  example B135/S0246 on the hexagon, B13/S02 on the triangle). An exact engine was checked
+  against LatticeLife's simulation and against a direct one. Laws found on tori up to 60 were
+  then confirmed in advance at 1,930 larger (rule, size) pairs.
+
+  After the test, the rules sorted into two families. Those whose polynomial factors into passes
+  of 1D rules share those rules' periods. The rest reach the full bound.
+
+  A second registered round tested that pattern. All 34 laws held at 624 larger sizes. For 112
+  rules nobody had computed, 106 of 113 predictions held. The failures were perfect cubes and a
+  rule on every third cell (both confine the rule without splitting it), plus four single-size
+  accidents. Two of those accidents are now understood. At n = 13 each is a sum of one 1D
+  polynomial along each axis, and that polynomial sends all of rule 90's values into the subfield
+  F(8). A small field makes that kind of coincidence likely.
+
+  A third registered round wrote the refined statement as a fixed procedure. It predicted the
+  odd part of each period for 344 new rules on all three lattices: 11,358 predictions, small sizes
+  included. 43 failed (0.4%). Every cube and dilation prediction held. One rule is the edge rule
+  times its own dilation by 3, a disguised power, and an expectation written during the run
+  predicted all 34 of its sizes. The rest are coincidences in small fields, plus one open case at
+  m = 37. That case has since been answered: in lattice-lab's fourth pilot an AI agent found the
+  mechanism, half-Frobenius confinement, and proved it in Lean. See the site's
+  [atlas.html](https://polylabs-research.net/atlas.html), and its
+  [section on m = 37](https://polylabs-research.net/atlas.html#m37).
+- **Settling time.** B2/S34 soups on the hexagonal lattice settle in a time logarithmic in the
+  torus size, T(L) = 37.6 log L - 36.3. It was fitted on L = 8 to 32 and passed at 64, 96 and 128.
+  A registered replication on tori up to 1024 (100 seeds each) confirmed the logarithm and
+  rejected a power law. A second registered test drew eight random rules on the square,
+  hexagon and both triangular lattices. All eight settle logarithmically. Their seed-to-seed
+  fluctuations have one shape and one ratio of spread to growth on every lattice, both
+  consistent with the Gumbel law for the largest of about L^2 local times. Measured directly
+  with `experiments.local`, B2/S34's local settling times are the same on tori of 256 and 1024,
+  but late regions cluster, so they are not independent. See the site's
+  [settling.html](https://polylabs-research.net/settling.html).
+- **A conserved parity.** Under B1357/S1357, cumulative births are always even. This was found
+  from `count_series` data and then proved: it holds for the parity rule on any lattice whose
+  cells all have an even number of neighbours.
 
 ## Configuration
 
@@ -95,6 +203,22 @@ An installed (non-editable) `latticelife` command has no checkout: it uses the c
 `$XDG_DATA_HOME/latticelife/out` (default `~/.local/share/latticelife/out`), whichever directory
 it is run from.
 
+**The tie-break.** Each species is born on its own count of neighbours, so with several species
+a dead cell can be due a birth of more than one of them. `simulation.tie_break` says who gets
+it (`ui` and `autorun` also take `--tie-break`):
+
+| `tie_break` | Who is born in a contested cell | The next grid depends on |
+| --- | --- | --- |
+| `random` (the default, and the rule as it always was) | one of the eligible species, each with the same chance | the grid and the random stream |
+| `standoff` | nobody: the cell stays empty | the grid alone |
+| `strongest` | the eligible species with the most cells within `tie_break_radius` steps; nobody if the top is shared | the grid alone |
+| `weighted` | a draw, each species' chance in proportion to that count raised to `tie_break_power` (0 is `random`; a large power approaches `strongest`) | the grid and the random stream |
+
+No kind favours a species by its number. Two species with the same birth rule contest a cell
+with the same neighbour count each, so `strongest` and `weighted` look further than the
+neighbours: `tie_break_radius` (default 2, up to 4) counts every cell within that many steps.
+With one species nothing is ever contested, and every kind gives the same run.
+
 Rules are written `B3/S23`. Once any neighbour count in a rule reaches 10 (12-neighbour
 triangles), all of its counts are comma-separated: `B2,5,8,10/S0,8,12`, `B1,3,4,5,9/S7,9,12`. A
 single count of 10 or more keeps a trailing comma (`B12,/S2,3`) so it cannot be read as two
@@ -104,7 +228,10 @@ digits.
 
 `autorun` records every generation of every session (a sudden-death alert does not end a
 session early). Ctrl+C or SIGTERM stops it with everything recorded so far written and exit
-status 130. It will not write into a `--db` file that is not a LatticeLife schema v2 database.
+status 130. It will not write into a `--db` file that is not a LatticeLife recording database.
+A new database records each session's tie-break and each generation's contested cells. One
+made before the tie-break was a setting is left as it is and takes only sessions that draw at
+random, which is what every session in it did: record another tie-break into a new file.
 
 `discover` keeps one checkpoint per search configuration (shape, triangle mode, `grid_size`,
 `steps`, `freeze_window` and the `[criticality]` settings) under `discovery.checkpoint_path`, so

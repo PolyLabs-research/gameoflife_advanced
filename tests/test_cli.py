@@ -25,6 +25,7 @@ from latticelife import logging as ll_logging
 from latticelife.config import DEFAULT_CONFIG_PATH
 from latticelife.discovery.worker import DiscoveryWorker, acquire_lineage_lock
 from latticelife.logging import LOG_DIR_ENV, configure_logging
+from latticelife.recording.recorder import _SCHEMAS
 from latticelife.session.session import SimulationSession
 
 SRC_DIR = Path(latticelife.__file__).resolve().parents[1]
@@ -150,6 +151,71 @@ def test_autorun_records_every_generation_past_the_history_limit(tmp_path, log_d
     # §6.6: the final generation of a run always has cluster metrics.
     finals = conn.execute("SELECT cluster_count FROM life_records WHERE generation = 40").fetchall()
     assert finals and all(count is not None for (count,) in finals)
+
+
+def _tie_breaks(db) -> set:
+    conn = sqlite3.connect(db)
+    try:
+        columns = "tie_break, tie_break_radius, tie_break_power"
+        return set(conn.execute(f"SELECT {columns} FROM session_metadata"))
+    finally:
+        conn.close()
+
+
+def test_autorun_records_the_tie_break_of_the_config_or_the_option(tmp_path, log_dir, capsys):
+    """The default is the random draw; --tie-break replaces the config's kind and keeps its
+    radius and power; every generation's contested cells are recorded."""
+    plain = tmp_path / "plain.db"
+    assert _autorun(write_config(tmp_path), plain, generations=5) == 0
+    assert _tie_breaks(plain) == {("random", 2, 1.0)}
+
+    config = write_config(
+        tmp_path, simulation__tie_break="weighted", simulation__tie_break_radius=3
+    )
+    weighted, level = tmp_path / "weighted.db", tmp_path / "level.db"
+    assert _autorun(config, weighted, generations=5) == 0
+    assert _tie_breaks(weighted) == {("weighted", 3, 1.0)}
+    assert _autorun(config, level, "--tie-break", "standoff", generations=5) == 0
+    assert _tie_breaks(level) == {("standoff", 3, 1.0)}
+    conn = sqlite3.connect(level)
+    contested = [row[0] for row in conn.execute("SELECT contested FROM generation_metrics")]
+    conn.close()
+    assert len(contested) == 10 and all(type(count) is int and count >= 0 for count in contested)
+
+
+def test_autorun_will_not_put_another_tie_break_into_a_db_from_before_the_setting(
+    tmp_path, log_dir, capsys
+):
+    """A schema v2 file holds sessions that drew at random and has no column to say otherwise:
+    one line, exit 2, nothing added. The same file still takes the random draw."""
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(_SCHEMAS[2] + "PRAGMA user_version = 2;")
+    conn.close()
+    capsys.readouterr()
+
+    assert _autorun(write_config(tmp_path), db, "--tie-break", "standoff") == cli.EXIT_USAGE
+    err = capsys.readouterr().err
+    assert "tie_break = 'standoff'" in err and "new file" in err and "Traceback" not in err
+    conn = sqlite3.connect(db)
+    assert conn.execute("SELECT COUNT(*) FROM session_metadata").fetchone()[0] == 0
+    conn.close()
+
+    assert _autorun(write_config(tmp_path), db, generations=3) == 0
+    conn = sqlite3.connect(db)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM session_metadata").fetchone()[0] == 2
+    conn.close()
+
+
+def test_the_tie_break_option_is_one_of_the_four_kinds(capsys):
+    args = cli._build_parser().parse_args(["ui", "--tie-break", "strongest"])
+    assert args.tie_break == "strongest"
+    assert cli._build_parser().parse_args(["ui"]).tie_break is None
+    with pytest.raises(SystemExit):
+        cli._build_parser().parse_args(["autorun", "--sessions", "1", "--generations", "1",
+                                        "--tie-break", "coin"])  # fmt: skip
+    assert "invalid choice: 'coin'" in capsys.readouterr().err
 
 
 def test_autorun_runs_every_planned_generation_through_sudden_death(tmp_path, log_dir, capsys):
@@ -407,7 +473,7 @@ def test_autorun_refuses_a_db_that_is_not_schema_v2(tmp_path, log_dir, capsys):
     before = db.read_bytes()
 
     assert _autorun(write_config(tmp_path), db) == cli.EXIT_USAGE
-    assert "not a LatticeLife schema v2 database" in capsys.readouterr().err
+    assert "not a LatticeLife schema v2 or v3 database" in capsys.readouterr().err
     assert db.read_bytes() == before
 
 
@@ -425,7 +491,7 @@ def test_autorun_refuses_another_apps_db_that_also_uses_user_version_2(tmp_path,
     assert _autorun(write_config(tmp_path), db) == cli.EXIT_USAGE
     err = capsys.readouterr().err
     assert err.startswith("latticelife autorun: ") and err.count("\n") == 1
-    assert "not a LatticeLife schema v2 database (user_version=2, tables: users" in err
+    assert "not a LatticeLife schema v2 or v3 database (user_version=2, tables: users" in err
     assert db.read_bytes() == before
     assert not Path(f"{db}-wal").exists()
 
@@ -915,3 +981,88 @@ def test_sigterm_stops_an_experiment_with_its_records_kept(tmp_path, log_dir):
     assert summary["records"] == 1
     assert summary["skipped"] is None
     assert len(_records(out)) == 1
+
+
+# --- rectangular tori, damage, observe ---------------------------------------------------------
+
+
+def test_sweep_takes_rectangular_tori(tmp_path, log_dir, capsys):
+    config = write_config(tmp_path)
+    out = tmp_path / "sweep.jsonl"
+    argv = ["sweep", "--rule", "B2/S34", "--shape", "hexagon", "--grid", "8", "8x10", "10x8"]
+    argv += ["--densities", "0.5", "--seeds", "2", "--steps", "40"]
+    argv += ["--config", str(config), "--out", str(out)]
+    assert cli.main(argv) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert set(summary["critical_densities"]) == {"8", "8x10", "10x8"}
+    records = _records(out)
+    assert sorted({str(r["grid"]) for r in records}) == ["10x8", "8", "8x10"]
+    assert all("no_repeat_before" in r for r in records)
+
+
+@pytest.mark.parametrize("grid", ["8x", "axb", "0x4"])
+def test_a_malformed_grid_is_a_usage_error(tmp_path, log_dir, capsys, grid):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["sweep", "--rule", "B3/S23", "--shape", "square", "--grid", grid])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "argument --grid" in err and ("torus size" in err or "at least 1" in err)
+
+
+def test_a_rectangle_the_shape_cannot_wrap_exits_2(tmp_path, log_dir, capsys):
+    config = write_config(tmp_path)
+    argv = ["sweep", "--rule", "B2/S34", "--shape", "hexagon", "--grid", "7x8"]
+    assert cli.main([*argv, "--config", str(config), "--out", str(tmp_path / "x.jsonl")]) == 2
+    assert "even width" in capsys.readouterr().err
+
+
+def test_damage_records_and_resumes(tmp_path, log_dir, capsys):
+    config = write_config(tmp_path)
+    out = tmp_path / "damage.jsonl"
+    argv = ["damage", "--rule", "B2/S34", "--shape", "hexagon", "--grid", "8", "--seeds", "3"]
+    argv += ["--steps", "30", "--warmup", "5", "--config", str(config), "--out", str(out)]
+    assert cli.main(argv) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert (summary["planned"], summary["records"]) == (3, 3)
+    assert summary["by_grid"]["8"]["runs"] == 3
+    records = _records(out)
+    assert {(r["steps"], r["warmup"], r["flips"]) for r in records} == {(30, 5, 1)}
+    assert all(len(r["differing"]) == 30 for r in records)
+    assert cli.main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["records"] == 0
+
+
+def test_observe_prints_one_row_per_setting(tmp_path, log_dir, capsys):
+    config = write_config(tmp_path)
+    out = tmp_path / "sweep.jsonl"
+    argv = ["sweep", "--rule", "B2/S34", "--shape", "hexagon", "--grid", "8", "10"]
+    argv += ["--densities", "0.3", "0.6", "--seeds", "3", "--steps", "2000"]
+    assert cli.main([*argv, "--config", str(config), "--out", str(out)]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["observe", "transient", str(out)]) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [(r["grid"], r["density"]) for r in rows] == [(8, 0.3), (8, 0.6), (10, 0.3), (10, 0.6)]
+    assert all(r["seeds"] == 3 for r in rows)
+
+    assert cli.main(["observe", "survival", str(out), "--rule", "B2/S34"]) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert len(rows) == 4 and all(0 <= r["low"] <= r["p"] <= r["high"] <= 1 for r in rows)
+
+    assert cli.main(["observe", "survival", str(out), "--rule", "B3/S23"]) == 0
+    assert capsys.readouterr().out == ""
+
+    for event in ("first_repeat", "extinction"):
+        assert cli.main(["observe", event, str(out)]) == 0
+        rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+        assert len(rows) == 4 and all(r["event"] == event for r in rows)
+        assert all(r["events"] + r["censored"] + r["never"] == 3 for r in rows)
+
+
+def test_observe_reports_a_missing_file_or_field_in_one_line(tmp_path, log_dir, capsys):
+    assert cli.main(["observe", "transient", str(tmp_path / "missing.jsonl")]) == 2
+    assert "no such file" in capsys.readouterr().err
+    wrong = tmp_path / "wrong.jsonl"
+    wrong.write_text(json.dumps({"rule": "B3/S23"}) + "\n")
+    assert cli.main(["observe", "damage", str(wrong)]) == 2
+    assert capsys.readouterr().err.count("\n") == 1
