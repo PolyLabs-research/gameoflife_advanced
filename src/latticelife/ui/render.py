@@ -25,6 +25,10 @@ Very large hexagon/triangle grids (cells smaller than `MIN_POLYGON_SIZE` px) are
 finely than the screen, a whole number of samples per pixel each way, and averaged down to fit;
 cells under `MIN_OUTLINE_SIZE` px get no outline (a 1-px outline would cover a tiny cell's fill
 entirely).
+
+A grid on the hyperbolic plane has no rows and columns to draw. `fit_grid` gives it a
+`disc.DiscLayout` instead, whatever its cells' shape, and the renderer draws it the same way, from
+a raster of the cell under each sample point.
 """
 
 from __future__ import annotations
@@ -38,6 +42,7 @@ import pygame
 from latticelife.config import MAX_LIFEFORMS
 from latticelife.core.lattice import LatticeGrid
 from latticelife.core.lifeform import Lifeform
+from latticelife.ui.disc import DiscLayout, fit_disc
 
 DEAD_CELL_COLOR = (32, 34, 42)
 GRID_LINE_COLOR = (45, 48, 58)
@@ -161,6 +166,15 @@ class GridLayout:
     top: int
 
     @property
+    def samples(self) -> int:
+        return samples_per_pixel(self.cell_size)
+
+    @property
+    def min_outlined(self) -> int | None:
+        """The fewest samples a cell can cover and still have an outline; None for no outlines."""
+        return 0 if self.samples == 1 and self.cell_size >= MIN_OUTLINE_SIZE else None
+
+    @property
     def pixel_size(self) -> tuple[int, int]:
         """The footprint in whole pixels (a square grid's exact block size)."""
         factor_w, factor_h = _footprint_factors(self.shape, self.width, self.height)
@@ -189,6 +203,19 @@ class GridLayout:
         """The corner-math offset in window pixels."""
         ox, oy = self._footprint_origin()
         return self.left + ox, self.top + oy
+
+    def points(self, x, y) -> tuple[np.ndarray, np.ndarray]:
+        """Where points of the lattice are drawn, in window pixels, from the whole-number
+        coordinates `core.surfaces.cell_corners` gives them."""
+        ox, oy = self._origin()
+        size = self.cell_size
+        x, y = np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
+        if self.shape == "hexagon":  # half sides across and half heights down from a centre
+            return ox + x * size / 2, oy + y * size * SQRT3 / 2
+        if self.shape == "triangle":  # half sides across, rows down from the first row's top
+            return ox + x * size / 2, oy + (y - 0.5) * size * SQRT3 / 2
+        step_x, step_y = self.pixel_size[0] / self.width, self.pixel_size[1] / self.height
+        return ox + x * step_x, oy + y * step_y
 
     def corners(self, row: int, col: int) -> list[tuple[float, float]]:
         ox, oy = self._origin()
@@ -314,7 +341,7 @@ def samples_per_pixel(cell_size: float) -> int:
     return math.ceil(MIN_POLYGON_SIZE / cell_size)
 
 
-def rasterise(layout: GridLayout, samples: int = 1) -> np.ndarray:
+def rasterise(layout: GridLayout | DiscLayout, samples: int = 1) -> np.ndarray:
     """The flat index of the cell at every sample of a hex/triangle layout's footprint (-1 where
     there is none), as a (samples * px width, samples * px height) int32 array in pygame's
     (x, y) order. Sample (i, j) is the point ((i + 0.5) / samples, (j + 0.5) / samples) px from
@@ -351,9 +378,14 @@ def _outline(cells: np.ndarray) -> np.ndarray:
     return outline
 
 
-def fit_grid(shape: str, width: int, height: int, area: pygame.Rect) -> GridLayout:
+def fit_grid(
+    shape: str, width: int, height: int, area: pygame.Rect, surface: str = "torus"
+) -> GridLayout | DiscLayout:
     """The layout of a `width` x `height` grid of `shape` cells fitted into `area`, its
-    footprint anchored at the area's top-left corner."""
+    footprint anchored at the area's top-left corner. Every surface is drawn as its flat sheet but
+    the hyperbolic plane, which is drawn as a disc."""
+    if surface == "hyperbolic":
+        return fit_disc(shape, width, height, area)
     cell_size = fit_cell_size(shape, width, height, area.width, area.height)
     return GridLayout(shape, width, height, cell_size, area.x, area.y)
 
@@ -415,7 +447,7 @@ class GeometricRenderer:
 
     def __init__(self, background: tuple[int, int, int] = (0, 0, 0)) -> None:
         self.background = background
-        self._geometry: tuple | None = None
+        self._geometry: GridLayout | DiscLayout | None = None  # as if at the window's corner
         self._samples = 1
         # Every fill sample's flat index in `_pixels`, grouped by cell: cell k's samples are
         # _order[_starts[k]:_starts[k + 1]]. Outline and background samples are in no group.
@@ -432,15 +464,22 @@ class GeometricRenderer:
         """Repaint every cell on the next draw."""
         self._previous_state = None
 
-    def _build(self, layout: GridLayout) -> None:
-        """Rasterise `layout` and paint its background and outline offscreen."""
-        samples = samples_per_pixel(layout.cell_size)
-        cells = rasterise(replace(layout, left=0, top=0), samples)
+    def _build(self, layout: GridLayout | DiscLayout) -> None:
+        """Rasterise `layout` (at the window's corner) and paint its background and outline
+        offscreen."""
+        samples = layout.samples
+        cells = rasterise(layout, samples)
         surface = pygame.Surface(cells.shape)
         pixels = np.full(cells.shape, surface.map_rgb(self.background), dtype=np.uint32)
         fill = cells
-        if samples == 1 and layout.cell_size >= MIN_OUTLINE_SIZE:
+        if layout.min_outlined is not None:
             outline = _outline(cells)
+            for _ in range(samples - 1):  # a line a whole pixel wide once averaged down
+                outline[1:] |= outline[:-1]
+                outline[:, 1:] |= outline[:, :-1]
+            if layout.min_outlined:
+                covers = np.bincount(cells[cells >= 0], minlength=layout.width * layout.height)
+                outline &= (cells >= 0) & (covers[np.maximum(cells, 0)] >= layout.min_outlined)
             pixels[outline] = surface.map_rgb(GRID_LINE_COLOR)
             fill = np.where(outline, -1, cells)
 
@@ -452,7 +491,7 @@ class GeometricRenderer:
         counts = np.bincount(cell_of_sample, minlength=layout.width * layout.height)
         self._starts = np.concatenate(([0], np.cumsum(counts)))
 
-        self._geometry = (layout.shape, layout.width, layout.height, layout.cell_size)
+        self._geometry = layout
         self._samples = samples
         self._pixels = pixels
         self._surface = surface
@@ -475,10 +514,11 @@ class GeometricRenderer:
         surface: pygame.Surface,
         grid: LatticeGrid,
         palette: np.ndarray,
-        layout: GridLayout,
+        layout: GridLayout | DiscLayout,
     ) -> None:
-        if (layout.shape, layout.width, layout.height, layout.cell_size) != self._geometry:
-            self._build(layout)
+        geometry = replace(layout, left=0, top=0)
+        if geometry != self._geometry:
+            self._build(geometry)
         assert self._surface is not None and self._pixels is not None
         palette_key = palette.tobytes()
         if palette_key != self._palette_key:

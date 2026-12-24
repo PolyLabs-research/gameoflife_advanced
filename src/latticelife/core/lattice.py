@@ -1,7 +1,8 @@
 """LatticeGrid: state arrays + the one update rule (§6.3). There is exactly one update
-implementation in this codebase; geometry enters only via the adjacency array from
-`core.geometries`. Legacy birth and survival semantics are preserved, with the legacy per-cell
-Python loops replaced by vectorized numpy (§6.3 steps 2 and 4).
+implementation in this codebase; geometry enters only via the adjacency array, from
+`core.geometries` (the lattice) and `core.surfaces` (how the sheet of cells is joined up).
+Legacy birth and survival semantics are preserved, with the legacy per-cell Python loops replaced
+by vectorized numpy (§6.3 steps 2 and 4).
 
 Kill attribution (§6.3 step 4) deliberately departs from legacy `square_grid.py`. The spec
 credits "each overcrowding death" to a foreign species holding more than half of the dead cell's
@@ -44,9 +45,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from latticelife.core.geometries import build_adjacency
 from latticelife.core.lifeform import Lifeform
 from latticelife.core.results import UpdateResult
+from latticelife.core.surfaces import surface_adjacency, surface_of
 
 # Lifespans saturate here instead of wrapping to a negative int32 (static counts, avg_lifespan
 # and the static shade all compare lifespans against a positive threshold).
@@ -103,13 +104,17 @@ class LatticeGrid:
         static_threshold: int = 10,
         adjacency: np.ndarray | None = None,
         tie_break: TieBreak | None = None,
+        surface: str | None = None,
     ) -> None:
+        """`surface` names the surface the cells are joined into (`core.surfaces.SURFACES`);
+        without it, `wrap` chooses between a torus and a flat plane."""
         self.lifeforms = lifeforms
         self.tie_break = tie_break if tie_break is not None else TieBreak()
         self.shape = shape
         self.width = width
         self.height = height
         self.wrap = wrap
+        self.surface = surface_of(wrap, surface)
         self.triangle_mode = triangle_mode
         self.static_threshold = static_threshold
 
@@ -118,7 +123,7 @@ class LatticeGrid:
         if adjacency is not None:
             self.adjacency = adjacency
         else:
-            self.adjacency = build_adjacency(shape, width, height, wrap, triangle_mode)
+            self.adjacency = surface_adjacency(shape, width, height, self.surface, triangle_mode)
 
         n_cells = width * height
         self.occupancy = np.zeros(n_cells, dtype=np.int8)  # 0 = empty, 1..L = lifeform id
@@ -316,6 +321,7 @@ def clone_grid(grid: LatticeGrid) -> LatticeGrid:
         grid.static_threshold,
         adjacency=grid.adjacency,
         tie_break=grid.tie_break,
+        surface=grid.surface,
     )
     twin.occupancy = grid.occupancy.copy()
     twin.lifespans = grid.lifespans.copy()

@@ -6,22 +6,23 @@ caller supplies (the app owns rebuilding the SimulationSession from a new Config
 slider is the exception: it changes the running simulation's speed live, through
 `on_fps_change`, without restarting anything.
 
-Apply validates before it calls back: grid sizes that `core.geometries.validate_dimensions`
-rejects (e.g. an odd width for a wrapped hexagon grid) and rule fields that do not parse, or name
-a count above the selected shape's neighbour count, set `error` — drawn in red above the Apply
-button — outline the field(s) at fault in red (opening their section and scrolling them into
-view), and nothing is applied. Rule fields use the comma-separated display form of
-`core.rules` (`'2,3'`), so the 10-12 neighbour counts of edge+vertex triangles round-trip.
+Apply validates before it calls back: grid sizes that `core.surfaces.validate_surface` rejects
+(e.g. an odd width for a hexagon torus) and rule fields that do not parse, or name a count above
+the neighbours a cell of the selected shape has on the selected surface, set `error` — drawn in
+red above the Apply button — outline the field(s) at fault in red (opening their section and
+scrolling them into view), and nothing is applied. Rule fields use the comma-separated display
+form of `core.rules` (`'2,3'`), so the 10-12 neighbour counts of edge+vertex triangles
+round-trip.
 
 Layout and events. Given a height, the panel is a viewport: the sections scroll (mouse wheel)
 and are clipped to it, while the error text and Apply stay pinned below them, so Apply is always
 reachable however many species there are. A click goes to exactly one widget — the visible one
 under the pointer — after any focused field the click is not on has committed and blurred (a
 species-count change made that way adds or removes rows before the click is routed, so it never
-reaches a removed row). An open Shape list takes the click for itself. Widgets in a collapsed
-section have no on-screen rect and get no events. Only what lies inside the viewport can be
-clicked — a click on a field's scrolled-away part is a click elsewhere — and a focused field
-with no part left in view (scrolled away, or squeezed out by a smaller window) commits and
+reaches a removed row). An open Shape or Surface list takes the click for itself. Widgets in a
+collapsed section have no on-screen rect and get no events. Only what lies inside the viewport
+can be clicked — a click on a field's scrolled-away part is a click elsewhere — and a focused
+field with no part left in view (scrolled away, or squeezed out by a smaller window) commits and
 blurs, so keys go back to the app's shortcuts. The error text is wrapped (breaking an over-long
 word) to the panel's width and at most `MAX_ERROR_LINES` lines, so it never draws past the panel
 or pushes Apply off the window.
@@ -38,10 +39,12 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import pygame
 
-from latticelife.config import MAX_FPS, MAX_LIFEFORMS, MIN_FPS, Config
-from latticelife.core.geometries import SHAPES, max_degree, validate_dimensions
+from latticelife.config import MAX_FPS, MAX_LIFEFORMS, MIN_FPS, Config, GridConfig
+from latticelife.core.geometries import SHAPES
 from latticelife.core.lifeform import Lifeform
 from latticelife.core.rules import Rule, format_count_list, parse_count_list
+from latticelife.core.surfaces import neighbour_count, shape_can_make, validate_surface
+from latticelife.ui.seams import SURFACE_LABELS, surface_label, surface_named
 from latticelife.ui.widgets import (
     ACCENT_PRIMARY,
     ERROR_COLOR,
@@ -152,7 +155,7 @@ class SettingsPanel:
     shape_dropdown: Dropdown = field(init=False)
     width_input: NumericInput = field(init=False)
     height_input: NumericInput = field(init=False)
-    wrap_button: Button = field(init=False)
+    surface_dropdown: Dropdown = field(init=False)
     fps_slider: Slider = field(init=False)
     species_count_input: NumericInput = field(init=False)
     rule_inputs: list[tuple[TextInput, TextInput]] = field(init=False)
@@ -183,8 +186,10 @@ class SettingsPanel:
         width, height = self.config.grid.width, self.config.grid.height
         self.width_input = NumericInput(width, 1, max(MAX_GRID_SIZE, width), self.font)
         self.height_input = NumericInput(height, 1, max(MAX_GRID_SIZE, height), self.font)
-        self.wrap_button = Button(
-            pygame.Rect(0, 0, 0, 0), self._wrap_label(), self.font, on_click=self._toggle_wrap
+        self.surface_dropdown = Dropdown(
+            list(SURFACE_LABELS.values()),
+            self.font,
+            selected=surface_label(self.config.grid.joined_as),
         )
         self.fps_slider = Slider(
             "FPS",
@@ -212,13 +217,21 @@ class SettingsPanel:
 
     # --- actions -------------------------------------------------------------
 
-    def _wrap_label(self) -> str:
-        return "Wrap: On" if self.config.grid.wrap else "Wrap: Off"
+    def _staged_grid(self) -> GridConfig:
+        """The grid as the panel now has it, applied or not."""
+        grid = replace(
+            self.config.grid,
+            shape=self.shape_dropdown.selected or self.config.grid.shape,
+            width=self.width_input.value,
+            height=self.height_input.value,
+        )
+        label = self.surface_dropdown.selected
+        return grid.join_as(surface_named(label)) if label is not None else grid
 
-    def _toggle_wrap(self) -> None:
-        new_grid = replace(self.config.grid, wrap=not self.config.grid.wrap)
-        self.config = replace(self.config, grid=new_grid)
-        self.wrap_button.text = self._wrap_label()
+    @staticmethod
+    def _neighbour_count(grid: GridConfig) -> int:
+        """The largest count a rule on `grid` can name."""
+        return neighbour_count(grid.shape, grid.triangle_mode, grid.joined_as)
 
     def _fps_moved(self, value: float) -> None:
         fps = int(round(value))
@@ -231,12 +244,12 @@ class SettingsPanel:
         return lambda: self._randomize_rule(index)
 
     def _randomize_rule(self, index: int) -> None:
-        """Populates B/S with a random rule sized to the selected shape's neighbor count,
-        reusing the same `Rule.random` the ES discovery process samples candidates from."""
+        """Populates B/S with a random rule sized to the neighbor count of the selected shape on
+        the selected surface, reusing the same `Rule.random` the ES discovery process samples
+        candidates from."""
         if not 0 <= index < len(self.rule_inputs):
             return
-        shape = self.shape_dropdown.selected or self.config.grid.shape
-        n = max_degree(shape, self.config.grid.triangle_mode)
+        n = self._neighbour_count(self._staged_grid())
         discovery = self.config.discovery
         assert self.rng is not None
         rule = Rule.random(n, discovery.p_birth, discovery.p_survive, self.rng)
@@ -295,19 +308,25 @@ class SettingsPanel:
             self._reveal = fields[0]
 
     def _bad_size_fields(self, grid) -> list[NumericInput]:
-        """The size field(s) at fault for a grid `validate_dimensions` rejects. Each dimension's
-        rule (parity, minimum) is separate, so each is checked against a size the other
-        dimension can always have."""
-        roomy = 2 * MAX_GRID_SIZE  # even and above every shape's minimum
-        bad = []
-        for size_field, width, height in (
-            (self.width_input, grid.width, roomy),
-            (self.height_input, roomy, grid.height),
-        ):
+        """The size field(s) at fault for a grid `validate_surface` rejects: none when the shape
+        cannot make the surface at any size. A dimension is at fault when no size of the other
+        one, even or odd and above every minimum, would do."""
+        if not shape_can_make(grid.shape, grid.joined_as):
+            return []
+
+        def works(width: int, height: int) -> bool:
             try:
-                validate_dimensions(grid.shape, width, height, grid.wrap, grid.triangle_mode)
+                validate_surface(grid.shape, width, height, grid.joined_as, grid.triangle_mode)
             except ValueError:
-                bad.append(size_field)
+                return False
+            return True
+
+        roomy = 2 * MAX_GRID_SIZE
+        bad = []
+        if not any(works(grid.width, other) for other in (roomy, roomy + 1)):
+            bad.append(self.width_input)
+        if not any(works(other, grid.height) for other in (roomy, roomy + 1)):
+            bad.append(self.height_input)
         return bad or [self.width_input, self.height_input]
 
     def _apply(self) -> None:
@@ -317,19 +336,16 @@ class SettingsPanel:
         self.height_input.commit()
         self.species_count_input.commit()
 
-        grid = replace(
-            self.config.grid,
-            shape=self.shape_dropdown.selected or self.config.grid.shape,
-            width=self.width_input.value,
-            height=self.height_input.value,
-        )
+        grid = self._staged_grid()
         try:
-            validate_dimensions(grid.shape, grid.width, grid.height, grid.wrap, grid.triangle_mode)
+            validate_surface(
+                grid.shape, grid.width, grid.height, grid.joined_as, grid.triangle_mode
+            )
         except ValueError as exc:
             self._fail(str(exc), *self._bad_size_fields(grid))
             return
 
-        n = max_degree(grid.shape, grid.triangle_mode)
+        n = self._neighbour_count(grid)
         lifeforms = []
         for i, (birth_input, survive_input) in enumerate(self.rule_inputs):
             counts: dict[str, set[int]] = {}
@@ -394,7 +410,12 @@ class SettingsPanel:
 
     def _section_widgets(self, section: CollapsibleSection) -> list:
         if section is self.grid_section:
-            return [self.shape_dropdown, self.width_input, self.height_input, self.wrap_button]
+            return [
+                self.shape_dropdown,
+                self.width_input,
+                self.height_input,
+                self.surface_dropdown,
+            ]
         if section is self.speed_section:
             return [self.fps_slider]
         return [self.species_count_input, *self._rule_widgets(), *self.randomize_buttons]
@@ -434,17 +455,25 @@ class SettingsPanel:
         if event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP, pygame.WINDOWFOCUSLOST):
             return self.fps_slider.handle_event(event)
         if event.type in (pygame.KEYDOWN, pygame.TEXTINPUT, pygame.TEXTEDITING):
-            if self.shape_dropdown.active and self.shape_dropdown.handle_event(event):
+            open_list = self._open_list()
+            if open_list is not None and open_list.handle_event(event):
                 return True
             focused = self._focused_inputs()
             return any([w.handle_event(event) for w in focused])
         return False
 
+    def _open_list(self) -> Dropdown | None:
+        """The Shape or Surface list, whichever is open (never both: an open one takes the
+        click that would open the other)."""
+        lists = (self.shape_dropdown, self.surface_dropdown)
+        return next((dropdown for dropdown in lists if dropdown.active), None)
+
     def _handle_click(self, event: pygame.event.Event) -> bool:
-        if self.shape_dropdown.active:
+        open_list = self._open_list()
+        if open_list is not None:
             # An open list takes the click whatever it lands on: an option is chosen, anything
             # else only closes the list. Nothing under the list sees it.
-            return self.shape_dropdown.handle_event(event)
+            return open_list.handle_event(event)
 
         pos = event.pos
         for widget in self._focused_inputs():
@@ -472,8 +501,9 @@ class SettingsPanel:
         return False
 
     def _handle_wheel(self, event: pygame.event.Event) -> bool:
-        if self.shape_dropdown.active:
-            return self.shape_dropdown.handle_event(event)
+        open_list = self._open_list()
+        if open_list is not None:
+            return open_list.handle_event(event)
         pointer = self._pointer if self._pointer is not None else pygame.mouse.get_pos()
         if self._scroll_area is None or not self._scroll_area.collidepoint(pointer):
             return False
@@ -519,6 +549,7 @@ class SettingsPanel:
                 ("Shape", self.shape_dropdown),
                 ("Width", self.width_input),
                 ("Height", self.height_input),
+                ("Surface", self.surface_dropdown),
             ):
                 rows.append(
                     (
@@ -528,7 +559,6 @@ class SettingsPanel:
                         ),
                     )
                 )
-            rows.append((ROW_HEIGHT, lambda y: self._draw_wrap(surface, x, y, width)))
         else:
             self._hide_section(self.grid_section)
         gap()
@@ -614,6 +644,7 @@ class SettingsPanel:
         # Drawn last so an open option list paints on top of the rows below it instead of
         # being immediately overdrawn by them.
         self.shape_dropdown.draw_options(surface)
+        self.surface_dropdown.draw_options(surface)
         return cursor - y
 
     def _scroll_to_reveal(self, content_rect: pygame.Rect) -> None:
@@ -646,10 +677,6 @@ class SettingsPanel:
         label = self.font.render(label_text, True, LABEL_COLOR)
         surface.blit(label, (x, y + 6))
         widget.draw(surface, pygame.Rect(x + LABEL_WIDTH, y, width - LABEL_WIDTH, ROW_HEIGHT - 4))
-
-    def _draw_wrap(self, surface: pygame.Surface, x: int, y: int, width: int) -> None:
-        self.wrap_button.rect = pygame.Rect(x + LABEL_WIDTH, y, width - LABEL_WIDTH, ROW_HEIGHT - 4)
-        self.wrap_button.draw(surface)
 
     def _rule_columns(self, x: int, width: int) -> tuple[pygame.Rect, pygame.Rect, pygame.Rect]:
         """(birth, survive, R button) rects of a species row at y=0."""

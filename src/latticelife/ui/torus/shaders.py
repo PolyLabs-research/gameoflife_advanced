@@ -1,31 +1,35 @@
-"""GLSL 3.30 shaders for the 3D torus view (§6.14).
+"""GLSL 3.30 shaders for the 3D view (§6.14).
 
 The grid reaches the GPU as a width x height RGB texture, one texel per cell (texel (col, row)
 holds cell (row, col)'s colour, from the same palette and alive/static fold as the 2D view). The
 fragment shader decides which cell a surface point shows with the grid's own geometry, so
-hexagons and triangles keep their shape and neighbours on the torus:
+hexagons and triangles keep their shape and neighbours whatever surface the sheet is bent into:
 
-* The surface coordinates uv (`geometry.py`) become a point on the shape's lattice: one trip
-  around the ring covers the grid's columns and one trip around the tube its rows, over the
-  window `texture_mapper.surface_window` gives (uniforms `lattice_origin`, `lattice_span`).
-  Columns run to the right and rows down the outer wall, as in the 2D view, and the middle of
-  the grid is on the outer equator facing a camera at azimuth 0 (u = 0.5, v = 0.5).
-* The seams (u = 0 at the back of the ring, v = 0 on the inner equator, where the mesh repeats
-  its vertices) are the grid's edges, so every cell sits at its own place on the lattice —
+* The surface coordinates uv become a point on the shape's lattice: u covers the sheet's columns
+  and v its rows, upwards, over the window `texture_mapper.block_window` gives (uniforms
+  `lattice_origin`, `lattice_span`). On the torus one trip around the ring covers the columns
+  and one trip around the tube the rows: columns run to the right and rows down the outer wall,
+  as in the 2D view, and the middle of the grid is on the outer equator facing a camera at
+  azimuth 0 (u = 0.5, v = 0.5). `shapes.py` says where the other surfaces put them.
+* Where the mesh meets itself (on the torus u = 0 at the back of the ring and v = 0 on the inner
+  equator) is where the grid's edges are, so every cell sits at its own place on the lattice —
   never a whole grid width or height away, which for an odd size would flip a hex column's
   half-cell shift or a triangle's up/down, and show it beside cells it does not touch.
 * square: one unit per column and row. hexagon: odd-q hexagons of size 1 (centres 1.5 apart
   across columns, sqrt 3 down a column, odd columns half a cell lower), the cell is the nearest
   centre, as `render._hex_at`. triangle: half a cell per column and one per row; the cell is the
   up or down triangle that contains the point, as `render._triangle_at`.
-* A wrapped grid's window is one period of its lattice: cells beyond an edge are the cells the
-  grid wraps them to, and the surface continues across the seams with no break. A bounded
-  grid's window is its 2D footprint: every cell is whole, beyond its edges there are no cells,
-  and the notches between the edge cells of a hexagon or triangle grid show the background
-  (`outside_color`), as in 2D. Its edges meet at the seams, but nothing joins them.
+* The texture `links` says which cell of the grid to show at each place of the lattice, one row
+  and column past the window's own cells included (`texture_mapper.block_links`). Where a side
+  of the sheet is joined to another, the window ends on the average line of the cells' edges
+  and the places past it show the cells across the join, so the surface goes on over the seam with
+  no break. Where the sheet has an edge, the window is its 2D footprint: every cell is whole,
+  past the edge there are no cells, and in the notches between the edge cells of a hexagon or
+  triangle grid there is no surface either.
 
-Hexagon and triangle cells get a thin outline once they are at least `min_outline_px` pixels on
-screen, as in 2D: on every edge of a cell, not between two places beyond a bounded grid's edges.
+Cells get a thin outline once they are at least `min_outline_px` pixels on screen: on every edge of
+a cell, not between two places past the edge of the sheet. Square cells have none in 2D, but here
+the lines are what shows how the surface bends.
 Lighting is a headlight (light from the camera), so the side of the tube that faces the viewer
 is always lit, whatever the camera's elevation.
 
@@ -58,11 +62,11 @@ void main() {
 """
 
 CELL_LOOKUP = """
-uniform ivec2 grid_size;      // (width, height) in cells
 uniform int shape;            // SHAPE_CODES
-uniform bool wrap;            // whether the grid wraps (else there are no cells beyond its edges)
-uniform vec2 lattice_origin;  // texture_mapper.surface_window: the lattice point at u = 0, v = 1
-uniform vec2 lattice_span;    // and the lattice distance one trip around the ring / tube covers
+uniform isampler2D links;     // texture_mapper.block_links: the cell to show at each place
+uniform ivec2 links_origin;   // the place (col, row) its first texel is for
+uniform vec2 lattice_origin;  // texture_mapper.block_window: the lattice point at u = 0, v = 1
+uniform vec2 lattice_span;    // and the lattice distance u and v cover
 uniform float min_outline_px; // cells this many pixels across or more get an outline
 
 const float SQRT3 = 1.7320508075688772;
@@ -70,12 +74,6 @@ const float SQRT3 = 1.7320508075688772;
 // Surface coordinates -> a point on the shape's (unbounded) lattice, x across columns.
 vec2 lattice_point(vec2 uv) {
     return lattice_origin + vec2(uv.x, 1.0 - uv.y) * lattice_span;
-}
-
-// i mod n in 0..n-1 for any sign of i, in integers (GLSL leaves % undefined for negative
-// operands, and float division can land a hair below a whole number).
-int wrap_index(int i, int n) {
-    return i >= 0 ? i % n : (n - 1) - (-i - 1) % n;
 }
 
 // Pixels from the lattice point to the straight edge where f = 0, for f linear with lattice
@@ -148,25 +146,29 @@ void find_cell(
         extent = min(2.0 * across_px, down_px);
     } else {
         cell = ivec2(floor(p));
-        across = cell;
-        edge = 1e6;  // square cells have no outline, as in 2D
+        vec2 from = p - vec2(cell);  // 0 at the cell's left and top edges, 1 at the others
+        bool left = from.x < 0.5;
+        bool top = from.y < 0.5;
+        float upright = min(from.x, 1.0 - from.x) * across_px;
+        float level = min(from.y, 1.0 - from.y) * down_px;
+        edge = min(upright, level);
+        across = cell + (upright < level ? ivec2(left ? -1 : 1, 0) : ivec2(0, top ? -1 : 1));
         extent = min(across_px, down_px);
     }
 }
 
-// The texel (col, row) of the grid cell a lattice cell shows: the cell itself, or the one a
-// wrapped grid wraps it to; (-1, -1) beyond a bounded grid's edges, where there is none.
+// The texel (col, row) of the grid cell a lattice cell shows: the cell itself, or past a side of
+// the sheet the one it is joined to; (-1, -1) past an edge, where there is none.
 ivec2 grid_texel(ivec2 cell) {
-    if (wrap) {
-        return ivec2(wrap_index(cell.x, grid_size.x), wrap_index(cell.y, grid_size.y));
-    }
-    bool inside = all(greaterThanEqual(cell, ivec2(0))) && all(lessThan(cell, grid_size));
-    return inside ? cell : ivec2(-1);
+    ivec2 place = cell - links_origin;
+    bool listed = all(greaterThanEqual(place, ivec2(0))) &&
+                  all(lessThan(place, textureSize(links, 0)));
+    return listed ? texelFetch(links, place, 0).xy : ivec2(-1);
 }
 
 // How much of the outline colour a pixel `edge` pixels from its cell's nearest edge gets: a line
 // about a pixel wide along every edge of a grid cell at least `min_outline_px` across. An edge
-// between two places beyond a bounded grid's edges belongs to no cell, so it is not drawn.
+// between two places past the edge of the sheet belongs to no cell, so it is not drawn.
 float outline_weight(ivec2 cell, ivec2 across, float edge, float extent) {
     if (grid_texel(cell).x < 0 && grid_texel(across).x < 0) {
         return 0.0;
@@ -189,7 +191,6 @@ out vec4 out_color;
 uniform sampler2D cells;
 uniform vec3 camera_position;
 uniform vec3 line_color;
-uniform vec3 outside_color;  // beyond a bounded grid's edges: the view's background
 """
     + CELL_LOOKUP
     + """
@@ -201,8 +202,12 @@ void main() {
     float extent;
     find_cell(p, dFdx(p), dFdy(p), cell, across, edge, extent);
     ivec2 texel = grid_texel(cell);
-    vec3 color = texel.x >= 0 ? texelFetch(cells, texel, 0).rgb : outside_color;
-    color = mix(color, line_color, outline_weight(cell, across, edge, extent));
+    float outline = outline_weight(cell, across, edge, extent);
+    if (texel.x < 0 && outline < 0.5) {
+        discard;  // past the edge of the sheet there is nothing
+    }
+    vec3 color = texel.x >= 0 ? texelFetch(cells, texel, 0).rgb : line_color;
+    color = mix(color, line_color, outline);
 
     vec3 normal = normalize(v_normal);
     vec3 to_eye = normalize(camera_position - v_position);

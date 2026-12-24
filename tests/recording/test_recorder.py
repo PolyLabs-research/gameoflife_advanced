@@ -9,6 +9,7 @@ import pytest
 from latticelife.config import load_config
 from latticelife.core.lifeform import Lifeform
 from latticelife.core.rules import Rule, parse_counts
+from latticelife.core.surfaces import SURFACES
 from latticelife.recording.recorder import (
     _SCHEMAS,
     SCHEMA_VERSION,
@@ -56,13 +57,13 @@ def _record(generation, lifeform_ids, with_clusters=True):
     )
 
 
-def test_schema_created_with_user_version_3(tmp_path):
+def test_schema_created_with_user_version_4(tmp_path):
     db_path = tmp_path / "test.db"
     with Recorder(db_path) as recorder:
-        assert recorder.schema_version == SCHEMA_VERSION == 3
+        assert recorder.schema_version == SCHEMA_VERSION == 4
 
     conn = sqlite3.connect(db_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"session_metadata", "lifeform_meta", "generation_metrics", "life_records"} <= tables
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -245,13 +246,13 @@ def test_legacy_db_is_refused_without_being_modified(tmp_path):
 def test_newer_schema_db_is_refused_and_keeps_its_version(tmp_path):
     db_path = tmp_path / "future.db"
     conn = sqlite3.connect(db_path)
-    conn.executescript("CREATE TABLE session_metadata (id TEXT); PRAGMA user_version = 4;")
+    conn.executescript("CREATE TABLE session_metadata (id TEXT); PRAGMA user_version = 5;")
     conn.close()
 
-    with pytest.raises(RecorderSchemaError, match="user_version=4"), Recorder(db_path):
+    with pytest.raises(RecorderSchemaError, match="user_version=5"), Recorder(db_path):
         pass
 
-    assert _db_state(db_path)[0:2] == (4, ["session_metadata"])
+    assert _db_state(db_path)[0:2] == (5, ["session_metadata"])
     assert _journal_mode(db_path) == "delete"
 
 
@@ -541,7 +542,7 @@ def test_reopening_a_db_keeps_earlier_sessions(tmp_path):
     conn = sqlite3.connect(db_path)
     assert conn.execute("SELECT COUNT(*) FROM session_metadata").fetchone()[0] == 2
     assert conn.execute("SELECT COUNT(*) FROM generation_metrics").fetchone()[0] == 2
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert _journal_mode(db_path) == "wal"
 
 
@@ -608,10 +609,11 @@ def test_a_new_db_records_each_sessions_tie_break_and_each_generations_contests(
     counts = conn.execute("SELECT generation, contested FROM generation_metrics ORDER BY 1")
     assert counts.fetchall() == [(1, 7), (2, 0)]
     conn.close()
-    assert _columns(db_path, "session_metadata")[-3:] == [
+    assert _columns(db_path, "session_metadata")[-4:] == [
         "tie_break",
         "tie_break_radius",
         "tie_break_power",
+        "surface",
     ]
 
 
@@ -681,6 +683,72 @@ def test_a_schema_v2_db_missing_a_table_gets_the_v2_table(tmp_path):
         assert recorder.schema_version == 2
     assert "tie_break" not in _columns(db_path, "session_metadata")
     assert _columns(db_path, "generation_metrics")[-1] == "entropy"
+
+
+# --- the surface: schema v4, and older files as they are ----------------------------------------
+
+
+def _surface_config(surface):
+    config = _config()
+    return replace(config, grid=config.grid.join_as(surface))
+
+
+def _schema_v3_file(db_path):
+    """A database as LatticeLife wrote it before schema v4."""
+    conn = sqlite3.connect(db_path)
+    conn.executescript(_SCHEMAS[3] + "PRAGMA user_version = 3; PRAGMA journal_mode = WAL;")
+    conn.close()
+
+
+def test_a_new_db_records_each_sessions_surface(tmp_path):
+    """`wrap` still means what it did, a torus or a flat plane, and is NULL where it can say
+    neither: a query for wrap = 1 finds the tori and nothing else."""
+    db_path = tmp_path / "test.db"
+    with Recorder(db_path) as recorder:
+        for surface in SURFACES:
+            recorder.start_session(surface, _surface_config(surface), [Lifeform(1, CONWAY)], 1, 1)
+    conn = sqlite3.connect(db_path)
+    rows = conn.execute("SELECT session_id, surface, wrap FROM session_metadata").fetchall()
+    conn.close()
+    wrap = {"torus": 1, "plane": 0}
+    assert sorted(rows) == sorted((name, name, wrap.get(name)) for name in SURFACES)
+
+
+def test_the_surface_recorded_is_the_one_the_grid_is_on_whatever_wrap_says(tmp_path):
+    base = _config()
+    config = replace(base, grid=replace(base.grid, wrap=False, surface="torus"))
+    with Recorder(tmp_path / "test.db") as recorder:
+        recorder.start_session("s", config, [Lifeform(1, CONWAY)], 1, seed=1)
+        row = recorder._connection.execute("SELECT surface, wrap FROM session_metadata").fetchone()
+    assert row == ("torus", 1)
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_an_older_db_takes_tori_and_planes_and_refuses_other_surfaces(tmp_path, version):
+    """It has only `wrap` to say what a grid was on, so a Klein bottle in it would be read as a
+    torus or a plane. It is refused before anything of it is written, and the file stays the
+    version it is."""
+    db_path = tmp_path / "old.db"
+    if version == 2:
+        _schema_v2_file(db_path, sessions=())
+    else:
+        _schema_v3_file(db_path)
+    columns = _columns(db_path, "session_metadata")
+    with Recorder(db_path) as recorder:
+        assert recorder.schema_version == version
+        with pytest.raises(RecorderSchemaError, match=f"schema v{version} .*'klein'.*new file"):
+            recorder.start_session("bottle", _surface_config("klein"), [Lifeform(1, CONWAY)], 1, 1)
+        for surface in ("torus", "plane"):
+            recorder.start_session(surface, _surface_config(surface), [Lifeform(1, CONWAY)], 1, 1)
+        recorder.record_generation("torus", _record(1, [1]))
+
+    conn = sqlite3.connect(db_path)
+    rows = conn.execute("SELECT session_id, wrap FROM session_metadata ORDER BY 1").fetchall()
+    assert rows == [("plane", 0), ("torus", 1)]
+    assert conn.execute("SELECT COUNT(*) FROM lifeform_meta").fetchone()[0] == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == version
+    conn.close()
+    assert _columns(db_path, "session_metadata") == columns
 
 
 def test_start_session_rejects_a_plan_without_generations(tmp_path):

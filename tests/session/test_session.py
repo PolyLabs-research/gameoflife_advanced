@@ -9,11 +9,30 @@ from latticelife.config import load_config
 from latticelife.core.lattice import TieBreak
 from latticelife.core.lifeform import Lifeform
 from latticelife.core.rules import Rule
+from latticelife.core.surfaces import surface_adjacency
 from latticelife.session.alerts import AlertKind
 from latticelife.session.session import SimulationSession
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent.parent / "config" / "default.toml"
 CONWAY = Rule(birth={3}, survive={2, 3})
+
+
+def test_a_session_runs_on_the_configs_surface_and_keeps_it_through_a_reset():
+    base = load_config(DEFAULT_CONFIG_PATH)
+    config = replace(base, grid=replace(base.grid.join_as("klein"), width=20, height=14))
+    session = SimulationSession.from_config(config, seed=5, auto_pause=False)
+    assert session.grid.surface == "klein"
+    adjacency = session.grid.adjacency
+    assert np.array_equal(adjacency, surface_adjacency("square", 20, 14, "klein"))
+    first = session.grid.occupancy.copy()
+    session.run(12)
+    assert session.generation == 12
+    session.reset()
+    assert session.grid.surface == "klein" and session.grid.adjacency is adjacency
+    # The seeding does not depend on the surface: the same seed starts every surface alike.
+    torus = replace(config, grid=config.grid.join_as("torus"))
+    other = SimulationSession.from_config(torus, seed=5, auto_pause=False)
+    assert np.array_equal(other.grid.occupancy, first)
 
 
 def _config(**overrides):

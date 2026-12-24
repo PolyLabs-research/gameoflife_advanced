@@ -1,4 +1,4 @@
-"""SQLite recorder (§6.9), schema v3. Single-threaded: discovery is a separate process and never
+"""SQLite recorder (§6.9), schema v4. Single-threaded: discovery is a separate process and never
 touches this DB — it writes its own JSONL/checkpoints (§6.11). No `check_same_thread=False`, no
 lock. Fixed DDL, no runtime ALTER-TABLE migration code: recording starts fresh on schema v2, the
 legacy DB's lifespan-derived columns (D-1) and zero-filled metric columns (D-2) are not migrated
@@ -6,18 +6,23 @@ legacy DB's lifespan-derived columns (D-1) and zero-filled metric columns (D-2) 
 
 Schema v3 is v2 with what the birth tie-break needs (`core.lattice.TieBreak`): each session's
 `tie_break`, `tie_break_radius` and `tie_break_power` in `session_metadata`, and each
-generation's `contested` cells in `generation_metrics`. A new file is v3. A schema v2 file,
-written before the tie-break was a setting, stays v2 and is recorded into as before, without
-those columns; every session in it drew at random, so it takes no session with another
-tie-break (`RecorderSchemaError`: record that one into a new file). No file is ever converted,
-and no column in any file means two things.
+generation's `contested` cells in `generation_metrics`. Schema v4 is v3 with the `surface` each
+session's cells were joined into (`core.surfaces`) in `session_metadata`. `wrap` keeps the
+meaning it always had, 1 for a torus and 0 for a flat plane, and is NULL on any other surface. A
+new file is v4.
+
+An older file stays the version it is and is recorded into as before, without the later columns.
+What it cannot say it does not take (`RecorderSchemaError`: record that session into a new file).
+Every session in a schema v2 file, written before the tie-break was a setting, drew at random, so
+it takes no other tie-break; a v2 or v3 file, from before the surface was one, holds tori and
+flat planes only. No file is ever converted, and no column in any file means two things.
 
 Opening a file never modifies one that is not already ours: a new or empty file (`user_version`
-0 and no schema object of any kind) gets the v3 schema, `user_version = 3` and WAL; an existing
-schema v2 or v3 file (that `user_version`, at least one of the four tables and no other table;
+0 and no schema object of any kind) gets the v4 schema, `user_version = 4` and WAL; an existing
+schema v2, v3 or v4 file (that `user_version`, at least one of the four tables and no other table;
 views, indexes and triggers of the user's own are fine) is checked table by table against its
 own version; any other file (the legacy `species.db`, a later schema, another application's
-database that also uses `user_version` 2 or 3, one holding only views/indexes/triggers, not
+database that also uses `user_version` 2, 3 or 4, one holding only views/indexes/triggers, not
 SQLite at all) raises `RecorderSchemaError` before a single PRAGMA or DDL statement is written
 to it. A path SQLite
 cannot open, read or write (a directory; a file without read or write permission; a file, new
@@ -49,7 +54,7 @@ if TYPE_CHECKING:
     from latticelife.core.lifeform import Lifeform
     from latticelife.session.session import GenerationRecord
 
-SCHEMA_VERSION = 3  # what a new file gets
+SCHEMA_VERSION = 4  # what a new file gets
 
 _SCHEMA_TEMPLATE = """
 CREATE TABLE IF NOT EXISTS session_metadata (
@@ -82,11 +87,15 @@ CREATE TABLE IF NOT EXISTS life_records (
 """
 # The schema of every version a file may have. A file is checked against, and completed with,
 # the DDL of its own version.
+_TIE_BREAK_COLUMNS = ",\n  tie_break TEXT, tie_break_radius INTEGER, tie_break_power REAL"
+_CONTESTED_COLUMN = "\n  contested INTEGER,"
 _SCHEMAS: dict[int, str] = {
     2: _SCHEMA_TEMPLATE.format(session_extra="", generation_extra=""),
     3: _SCHEMA_TEMPLATE.format(
-        session_extra=",\n  tie_break TEXT, tie_break_radius INTEGER, tie_break_power REAL",
-        generation_extra="\n  contested INTEGER,",
+        session_extra=_TIE_BREAK_COLUMNS, generation_extra=_CONTESTED_COLUMN
+    ),
+    4: _SCHEMA_TEMPLATE.format(
+        session_extra=f"{_TIE_BREAK_COLUMNS},\n  surface TEXT", generation_extra=_CONTESTED_COLUMN
     ),
 }
 _SESSION_COLUMNS = (
@@ -98,16 +107,19 @@ _INSERT_SESSION: dict[int, str] = {
     3: f"""INSERT INTO session_metadata
    ({_SESSION_COLUMNS}, tie_break, tie_break_radius, tie_break_power)
    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+    4: f"""INSERT INTO session_metadata
+   ({_SESSION_COLUMNS}, tie_break, tie_break_radius, tie_break_power, surface)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
 }
 # A generation is buffered with its contested count last; a v2 file's insert leaves it out.
-_INSERT_GENERATION_METRICS: dict[int, str] = {
-    2: """INSERT INTO generation_metrics
+_INSERT_GENERATION_METRICS_V2 = """INSERT INTO generation_metrics
    (session_id, generation, total_alive, changed_cells, volatility, entropy)
-   VALUES (?, ?, ?, ?, ?, ?)""",
-    3: """INSERT INTO generation_metrics
+   VALUES (?, ?, ?, ?, ?, ?)"""
+_INSERT_GENERATION_METRICS = """INSERT INTO generation_metrics
    (session_id, generation, total_alive, changed_cells, volatility, entropy, contested)
-   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-}
+   VALUES (?, ?, ?, ?, ?, ?, ?)"""
+# What `session_metadata.wrap` says of each surface it can say anything of.
+_WRAP = {"torus": 1, "plane": 0}
 _INSERT_LIFE_RECORDS = """INSERT INTO life_records
    (session_id, generation, lifeform, alive, static, births, deaths, kills,
     dominance, growth_rate, mobility, avg_lifespan,
@@ -119,10 +131,10 @@ _PendingGeneration = tuple[tuple, list[tuple]]
 
 
 class RecorderSchemaError(ValueError):
-    """The DB file is not a LatticeLife schema v2 or v3 database (or not SQLite): raised before
-    anything has been written to the file. Or it is a schema v2 file asked to record a session
-    it has no column for (a tie-break other than the random draw): raised before that session
-    is written."""
+    """The DB file is not a LatticeLife schema v2, v3 or v4 database (or not SQLite): raised
+    before anything has been written to the file. Or it is an older file asked to record a session
+    it has no column for (in v2 a tie-break other than the random draw; in v2 and v3 a surface
+    other than a torus or a flat plane): raised before that session is written."""
 
 
 class RecorderOpenError(ValueError):
@@ -242,7 +254,7 @@ class Recorder:
         return None
 
     def _prepare_schema(self, conn: sqlite3.Connection) -> None:
-        """Create the current schema in a new/empty file, or verify an existing v2 or v3 file
+        """Create the current schema in a new/empty file, or verify an existing file of ours
         against its own version. Everything that writes (WAL, DDL, user_version) happens only
         after the checks pass."""
         try:
@@ -281,17 +293,18 @@ class Recorder:
     def _check_schema(
         self, conn: sqlite3.Connection, version: int, objects: list[tuple[str, str]]
     ) -> None:
-        """Raise RecorderSchemaError unless this non-empty file is a LatticeLife schema v2 or
-        v3 database, with the tables of the version it says it is."""
+        """Raise RecorderSchemaError unless this non-empty file is a LatticeLife database of a
+        schema we know, with the tables of the version it says it is."""
         tables = {
             name for kind, name in objects if kind == "table" and not name.startswith("sqlite_")
         }
         # A user_version of ours alone does not make a file ours: other applications version
-        # their own schemas with 2 and 3 too. Ours holds at least one of our tables (their names
+        # their own schemas with 2, 3 and 4 too. Ours holds at least one of our tables (their names
         # are the same in every version) and no table of anyone else's.
         our_tables = set(_schema_columns(SCHEMA_VERSION))
         foreign = sorted(tables - our_tables)
-        versions = " or ".join(f"v{v}" for v in sorted(_SCHEMAS))
+        *older, newest = (f"v{v}" for v in sorted(_SCHEMAS))
+        versions = f"{', '.join(older)} or {newest}"
         if version not in _SCHEMAS or foreign or not tables & our_tables:
             others = sorted(f"{kind} {name}" for kind, name in objects if kind != "table")
             not_ours = (  # which ones, when our tables and others are mixed
@@ -344,13 +357,14 @@ class Recorder:
             raise ValueError(f"planned_generations must be at least 1 (got {planned_generations})")
         conn = self._conn()
         sim = config.simulation
+        surface = config.grid.joined_as
         row: tuple = (
             session_id,
             config.grid.width,
             config.grid.height,
             config.grid.shape,
             config.grid.triangle_mode,
-            int(config.grid.wrap),
+            _WRAP.get(surface),
             sim.initial_alive_percentage,
             len(lifeforms),
             seed,
@@ -364,6 +378,15 @@ class Recorder:
                 "was a setting: every session in it drew at random, and it has no column to say "
                 f"otherwise. It cannot record a session with tie_break = {sim.tie_break!r}. "
                 "Record into a new file instead (autorun --db)."
+            )
+        if self.schema_version >= 4:
+            row += (surface,)
+        elif surface not in _WRAP:
+            raise RecorderSchemaError(
+                f"{self.db_path} is a schema v{self.schema_version} database, written before the "
+                "surface was a setting: it can only say whether a grid wraps into a torus or not. "
+                f"It cannot record a session on surface = {surface!r}. Record into a new file "
+                "instead (autorun --db)."
             )
         # One transaction: a session is recorded with all of its lifeform rows or not at all.
         with conn:
@@ -442,10 +465,9 @@ class Recorder:
         committing = False
         try:
             if self.schema_version >= 3:
-                generation_rows = [row for row, _ in batch]
+                conn.executemany(_INSERT_GENERATION_METRICS, [row for row, _ in batch])
             else:  # a v2 file has no column for the contested count
-                generation_rows = [row[:-1] for row, _ in batch]
-            conn.executemany(_INSERT_GENERATION_METRICS[self.schema_version], generation_rows)
+                conn.executemany(_INSERT_GENERATION_METRICS_V2, [row[:-1] for row, _ in batch])
             conn.executemany(_INSERT_LIFE_RECORDS, [row for _, rows in batch for row in rows])
             committing = True
             conn.commit()

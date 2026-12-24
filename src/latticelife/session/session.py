@@ -109,6 +109,7 @@ class SimulationSession:
             config.grid.triangle_mode,
             config.simulation.static_threshold,
             tie_break=config.simulation.tie_break_rule(),
+            surface=config.grid.joined_as,
         )
 
         self.generation = 0

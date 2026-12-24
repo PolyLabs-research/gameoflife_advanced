@@ -244,7 +244,7 @@ def test_a_focused_field_does_not_swallow_a_grid_click(make_app, ui):
 
 
 def test_the_help_overlay_is_modal(make_app, ui):
-    """F74: clicks through the overlay toggled cells and pressed New, Wrap and Apply."""
+    """F74: clicks through the overlay toggled cells and pressed New, Surface and Apply."""
     app = _paused_empty(make_app, ui)
     u = ui(app)
     session = app.session
@@ -261,13 +261,13 @@ def test_the_help_overlay_is_modal(make_app, ui):
     assert not app.hints_visible
     assert not session.grid.occupancy.any()
 
-    for target in (app.new_button.rect.center, panel.wrap_button.rect.center):
+    for target in (app.new_button.rect.center, panel.surface_dropdown.rect.center):
         u.key(pygame.K_F1)
         assert app.hints_visible
         u.click(target)
         assert not app.hints_visible
     assert app.session is session
-    assert panel.config.grid.wrap is True
+    assert not panel.surface_dropdown.active
 
     u.key(pygame.K_SLASH, "?", pygame.KMOD_SHIFT)
     u.key(pygame.K_ESCAPE, "\x1b")

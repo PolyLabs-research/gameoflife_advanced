@@ -520,8 +520,9 @@ def density_series(
 ) -> list[DensityRow]:
     """Mean density per generation over the single-species sessions of an `autorun` database,
     grouped by rule, shape, triangle mode and torus (optionally only those matching `rule`,
-    `shape` and `grid`). Multi-species sessions are left out: their births are random. The
-    database is opened read-only."""
+    `shape` and `grid`). Multi-species sessions are left out: their births are random. So are
+    sessions on a surface other than a torus or a flat plane, which a row has no field to tell
+    apart (their `wrap` is NULL). The database is opened read-only."""
     uri = f"file:{Path(db_path)}?mode=ro"
     conn = sqlite3.connect(uri, uri=True)
     try:
@@ -529,7 +530,7 @@ def density_series(
             """SELECT s.session_id, s.shape, s.triangle_mode, s.grid_width, s.grid_height,
                       s.initial_alive_percentage, l.birth, l.survive
                FROM session_metadata s JOIN lifeform_meta l ON l.session_id = s.session_id
-               WHERE s.n_lifeforms = 1"""
+               WHERE s.n_lifeforms = 1 AND s.wrap IS NOT NULL"""
         ).fetchall()
         want_dims = grid_dimensions(grid) if grid is not None else None
         want_rule = Rule.from_bs_string(rule) if rule is not None else None

@@ -309,3 +309,19 @@ def test_density_series_averages_single_species_sessions(config, tmp_path):
         assert (row.rule, row.shape, row.width, row.height) == ("B3/S23", "square", 10, 10)
     assert density_series(db, rule="B36/S23") == []
     assert len(density_series(db, max_generation=3)) == 3
+
+
+def test_density_series_leaves_out_other_surfaces(config, tmp_path):
+    """A row says which torus it is for and has no field for a surface: a Klein bottle's sessions
+    must not be averaged into the torus's."""
+    from dataclasses import replace
+
+    life = Rule(birth={3}, survive={2, 3})
+    db = tmp_path / "runs.db"
+    bottle = replace(config, grid=config.grid.join_as("klein"))
+    with Recorder(db) as recorder:
+        torus = _record_session(recorder, config, [life], seed=1)
+        _record_session(recorder, bottle, [life], seed=2)
+    rows = density_series(db, rule="B3/S23")
+    assert [r.sessions for r in rows] == [1] * 6
+    assert [r.mean for r in rows] == pytest.approx([alive / 100 for alive in torus])

@@ -8,8 +8,8 @@ given the seed (`experiments.periodicity`), and the torus has a translation grou
 (`32`), or `"WxH"` for a rectangle (`"24x26"`), width first; `parse_grid` turns either written
 form into the one label, so `"32x32"` is `32` and records of square tori read as they always
 have. Grid shape and size come from the experiment's own arguments, not from
-`[grid]`; the config supplies `triangle_mode`, the alert and static-threshold settings a session
-needs, and the output root.
+`[grid]`, and it is a torus whatever `[grid]` says; the config supplies `triangle_mode`, the alert
+and static-threshold settings a session needs, and the output root.
 
 Output is one JSON object per line, appended as each task finishes and flushed at once, so a run
 stopped at any point keeps everything it finished. A run started again on the same file skips the
@@ -85,11 +85,12 @@ def torus_config(
 ) -> Config:
     """`config` set up for one species on a wrapped torus of `shape` and `size` (a grid label
     or a (width, height) pair: `parse_grid`), seeded at `density`, with per-generation cluster
-    metrics off (the experiments compute clusters themselves, once, where they need them)."""
+    metrics off (the experiments compute clusters themselves, once, where they need them). It is
+    a torus whatever surface the config's own grid is on."""
     width, height = grid_dimensions(size)
     return replace(
         config,
-        grid=replace(config.grid, shape=shape, width=width, height=height, wrap=True),
+        grid=replace(config.grid, shape=shape, width=width, height=height, wrap=True, surface=None),
         simulation=replace(config.simulation, initial_alive_percentage=density, n_lifeforms=1),
         metrics=replace(config.metrics, cluster_stride=2**31 - 1),
     )

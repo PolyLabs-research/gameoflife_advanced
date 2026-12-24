@@ -17,6 +17,7 @@ from latticelife.config import (
     user_data_dir,
 )
 from latticelife.core.lattice import TieBreak
+from latticelife.core.surfaces import SURFACES
 from latticelife.discovery import es
 
 REPO_DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "default.toml"
@@ -87,6 +88,8 @@ BAD_VALUES = [
     ("grid.width", 50.5, "grid.width must be an integer"),
     ("grid.height", True, "grid.height must be an integer"),
     ("grid.wrap", "false", "grid.wrap must be true or false"),
+    ("grid.surface", "teapot", "grid.surface must be one of plane, cylinder, mobius, torus"),
+    ("grid.surface", 1, "grid.surface must be a string"),
     ("simulation.initial_alive_percentage", 50, "simulation.initial_alive_percentage"),
     ("simulation.initial_alive_percentage", -0.1, "simulation.initial_alive_percentage"),
     ("simulation.n_lifeforms", 0, "simulation.n_lifeforms"),
@@ -164,6 +167,57 @@ def test_odd_sizes_are_fine_without_wrap(tmp_path):
     data = _with(_with(_default_data(), "grid.shape", "hexagon"), "grid.width", 51)
     data = _with(data, "grid.wrap", False)
     assert load_config(_write_config(tmp_path, data)).grid.width == 51
+
+
+def test_the_surface_key_is_optional_and_wins_over_wrap(tmp_path):
+    """A config from before the setting existed keeps the grid it always had."""
+    shipped = load_config(REPO_DEFAULT_CONFIG).grid
+    assert shipped.surface is None and shipped.joined_as == "torus"
+    data = _default_data()
+    unwrapped = load_config(_write_config(tmp_path, _with(data, "grid.wrap", False), "a.toml"))
+    assert unwrapped.grid.joined_as == "plane"
+    for wrap in (True, False):
+        for surface in SURFACES:
+            named = _with(_with(data, "grid.wrap", wrap), "grid.surface", surface)
+            grid = load_config(_write_config(tmp_path, named, "b.toml")).grid
+            assert grid.joined_as == surface
+
+
+def test_every_surface_the_shipped_config_lists_is_one_and_all_are_listed():
+    """The comments in config/default.toml are the first place anybody looks for the names."""
+    lines = REPO_DEFAULT_CONFIG.read_text().splitlines()
+    listed = [line.split()[1] for line in lines if line.startswith("#   ") and "  " in line[4:]]
+    assert [name for name in listed if name in SURFACES] == list(SURFACES)
+
+
+def test_join_as_says_a_torus_and_a_plane_with_wrap():
+    grid = load_config(REPO_DEFAULT_CONFIG).grid
+    for surface in SURFACES:
+        joined = grid.join_as("klein").join_as(surface)
+        assert joined.joined_as == surface
+        assert joined.surface == (None if surface in ("torus", "plane") else surface)
+    assert grid.join_as("torus") == grid
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"surface": "mobius", "shape": "hexagon"}, r"grid\.width/grid\.height: .*odd width"),
+        ({"surface": "sphere", "width": 51}, r"grid\.width/grid\.height: .*even width"),
+        ({"surface": "sphere", "shape": "hexagon"}, r"grid\.surface: Hexagons cannot be joined"),
+        ({"surface": "plane", "wrap": True, "shape": "hexagon", "width": 51}, None),  # any size
+    ],
+)
+def test_a_grid_its_surface_cannot_be_made_of_is_rejected(tmp_path, changes, message):
+    data = _default_data()
+    for key, value in changes.items():
+        data = _with(data, f"grid.{key}", value)
+    path = _write_config(tmp_path, data)
+    if message is None:
+        assert load_config(path).grid.joined_as == "plane"
+        return
+    with pytest.raises(ConfigError, match=message):
+        load_config(path)
 
 
 def test_an_integer_for_a_float_setting_loads_as_a_float(tmp_path):

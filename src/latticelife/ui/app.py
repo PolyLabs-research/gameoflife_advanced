@@ -33,11 +33,17 @@ top row has digit keycodes on AZERTY too), and '?' is recognised from that chara
 US-style Shift+/ — on layouts that put '?' elsewhere (German, French, ...) F1 opens the help, and
 the footer says so.
 
-3D view (V, `[torus]` extra). The grid area shows the grid on a torus (`ui/torus/view.py`),
-rendered offscreen and blitted, so the window stays a normal pygame surface and the panel, chart
-and overlays work unchanged. It follows the live session every frame — Apply, New, Reset and
-window resizes need no rebuild. A drag on the torus rotates it and the wheel over it zooms;
-grid clicks edit cells in 2D only. Leaving 3D (V again, or exiting) releases every GL object.
+Surfaces. The panel's Surface list says how the sheet of cells is joined up (`core.surfaces`). The
+2D view draws the flat sheet with the joined sides marked in like colours (`ui/seams.py`), or the
+hyperbolic plane as a disc (`ui/disc.py`), and the status strip above it says in a line what the
+surface is while nothing else needs the strip.
+
+3D view (V, `[torus]` extra). The grid area shows the grid on its surface in space
+(`ui/torus/view.py`), rendered offscreen and blitted, so the window stays a normal pygame surface
+and the panel, chart and overlays work unchanged. It follows the live session every frame — Apply,
+New, Reset and window resizes need no rebuild. A drag on the surface rotates it and the wheel over
+it zooms; grid clicks edit cells in 2D only. The hyperbolic plane has no shape in space, so it is
+shown in 2D only. Leaving 3D (V again, or exiting) releases every GL object.
 If 3D cannot start, or fails while drawing, the app stays in (or returns to) 2D and a short
 status line between the chart and the grid says why for `STATUS_SECONDS`. Every OpenGL call of
 the 3D view runs on a thread of its own (`App._on_gl_thread`), so the window is created and
@@ -55,13 +61,14 @@ import numpy as np
 import pygame
 
 from latticelife.config import DEFAULT_CONFIG_PATH, MIN_FPS, Config, load_config
-from latticelife.core.geometries import max_degree
 from latticelife.core.lifeform import Lifeform
 from latticelife.core.rules import Rule
+from latticelife.core.surfaces import neighbour_count
 from latticelife.session.alerts import Alert, AlertKind
 from latticelife.session.session import SimulationSession
 from latticelife.ui import render
 from latticelife.ui.panel import SettingsPanel, ui_rng
+from latticelife.ui.seams import NO_SHAPE_IN_SPACE, SeamRenderer, describe
 from latticelife.ui.widgets import Button, blit_clipped
 
 if TYPE_CHECKING:  # never imported at run time: the [torus] extra is optional
@@ -110,8 +117,8 @@ SHORTCUTS = [
     ("S", "Step forward (when paused)"),
     ("Click", "Place / remove the chosen species (2D)"),
     ("1-9, 0", "Choose the species clicks place"),
-    ("V", "Toggle 2D / 3D torus view"),
-    ("Drag, wheel", "Rotate / zoom the torus (3D)"),
+    ("V", "Toggle 2D / 3D view"),
+    ("Drag, wheel", "Rotate / zoom the surface (3D)"),
     ("Wheel", "Scroll the settings panel"),
     ("? or F1", "Toggle this help"),
 ]
@@ -321,7 +328,8 @@ def _draw_keyboard_hints(
 ) -> None:
     if not visible:
         hint = fonts.get("xs").render(footer, True, CHART_AXIS_COLOR)
-        hint_pos = (window_width - hint.get_width() - 12, window_height - hint.get_height() - 8)
+        # Low in the margin: a wide grid's bottom edge, with its marks, runs just above it.
+        hint_pos = (window_width - hint.get_width() - 12, window_height - hint.get_height() - 1)
         surface.blit(hint, hint_pos)
         return
 
@@ -387,6 +395,7 @@ class App:
 
         self.palette = render.build_palette(self.lifeforms)
         self.geometric_renderer = render.GeometricRenderer(BACKGROUND_COLOR)
+        self.seam_renderer = SeamRenderer()
         # The species id a grid click places.
         self.selected_species = 1
 
@@ -456,10 +465,11 @@ class App:
         self._session_changed()
 
     def _new_random(self) -> None:
-        """New: a fresh random rule for every current species, sized to the shape's neighbour
-        count, on a newly seeded grid; the panel's rule fields show the new rules."""
+        """New: a fresh random rule for every current species, sized to the neighbour count of the
+        shape on its surface, on a newly seeded grid; the panel's rule fields show the new
+        rules."""
         grid, discovery = self.config.grid, self.config.discovery
-        n = max_degree(grid.shape, grid.triangle_mode)
+        n = neighbour_count(grid.shape, grid.triangle_mode, grid.joined_as)
         lifeforms = [
             Lifeform(lf.id, Rule.random(n, discovery.p_birth, discovery.p_survive, self.ui_rng))
             for lf in self.lifeforms
@@ -494,6 +504,10 @@ class App:
     def _toggle_view_mode(self) -> None:
         if self.view_mode == "3D":
             self._leave_3d()
+            return
+        no_shape = NO_SHAPE_IN_SPACE.get(self.session.grid.surface)
+        if no_shape is not None:
+            self._set_torus_status(no_shape)
             return
 
         try:
@@ -692,9 +706,10 @@ class App:
                 pygame.key.stop_text_input()
             self._text_entry_on = focused
 
-    def _grid_layout(self) -> render.GridLayout:
+    def _grid_layout(self) -> render.GridLayout | render.DiscLayout:
         grid = self.session.grid
-        return render.fit_grid(grid.shape, grid.width, grid.height, self.layout.grid_rect())
+        area = self.layout.grid_rect()
+        return render.fit_grid(grid.shape, grid.width, grid.height, area, grid.surface)
 
     def _toggle_cell(self, pos: tuple[int, int]) -> None:
         """Place the chosen species on the clicked cell, or clear it if it already holds it."""
@@ -744,10 +759,15 @@ class App:
         chart_rect = self.layout.chart_rect()
         _draw_population_chart(self.screen, chart_rect, self.session, self.palette)
 
+        if self.torus_view is not None:  # a surface with no shape in space cannot stay in 3D
+            no_shape = NO_SHAPE_IN_SPACE.get(self.session.grid.surface)
+            if no_shape is not None:
+                self._leave_3d(no_shape)
         if self.torus_view is not None:
             self._draw_torus()
         else:
             self._draw_grid()
+            self.seam_renderer.draw(self.screen, self._grid_layout(), self.session.grid.surface)
 
         strip = self._status_strip()
         status = self._torus_status_text()
@@ -755,6 +775,8 @@ class App:
         _draw_alert_banner(self.screen, self.fonts, strip, self.session.alert, alert_width)
         if status is not None:
             self.screen.blit(*status)
+        elif self.session.alert is None:
+            self._draw_surface_note(strip)
 
         _draw_keyboard_hints(
             self.screen,
@@ -771,7 +793,7 @@ class App:
         layout = self._grid_layout()
         previous_clip = self.screen.get_clip()
         self.screen.set_clip(grid_rect)  # nothing may spill onto the panel or chart
-        if grid.shape == "square":
+        if grid.shape == "square" and isinstance(layout, render.GridLayout):
             render.render_square(
                 self.screen, grid, self.palette, layout.cell_size, layout.left, layout.top
             )
@@ -779,8 +801,18 @@ class App:
             self.geometric_renderer.draw(self.screen, grid, self.palette, layout)
         self.screen.set_clip(previous_clip)
 
+    def _draw_surface_note(self, strip: pygame.Rect) -> None:
+        """What the grid's surface is, in the status strip while nothing else needs it."""
+        grid = self.session.grid
+        font = self.fonts.get("sm")
+        note = describe(grid.shape, grid.surface, marked=self.torus_view is None)
+        note = _fit_text(font, note, strip.width)
+        text = font.render(note, True, CHART_AXIS_COLOR)
+        self.screen.blit(text, text.get_rect(midleft=strip.midleft))
+
     def _draw_torus(self) -> None:
-        """The torus over the grid area; if the GL side fails, back to 2D with the reason."""
+        """The grid's surface over the grid area; if the GL side fails, back to 2D with the
+        reason."""
         assert self.torus_view is not None
         try:
             # The blit into the window surface happens there too, while this thread waits.

@@ -15,6 +15,7 @@ import sys
 import textwrap
 import time
 import tomllib
+import types
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,8 @@ import latticelife
 from latticelife import cli
 from latticelife import logging as ll_logging
 from latticelife.config import DEFAULT_CONFIG_PATH
+from latticelife.core.rules import parse_counts
+from latticelife.core.surfaces import SURFACES
 from latticelife.discovery.worker import DiscoveryWorker, acquire_lineage_lock
 from latticelife.logging import LOG_DIR_ENV, configure_logging
 from latticelife.recording.recorder import _SCHEMAS
@@ -216,6 +219,89 @@ def test_the_tie_break_option_is_one_of_the_four_kinds(capsys):
         cli._build_parser().parse_args(["autorun", "--sessions", "1", "--generations", "1",
                                         "--tie-break", "coin"])  # fmt: skip
     assert "invalid choice: 'coin'" in capsys.readouterr().err
+
+
+def _surfaces(db) -> set:
+    conn = sqlite3.connect(db)
+    try:
+        return set(conn.execute("SELECT surface, wrap, shape FROM session_metadata"))
+    finally:
+        conn.close()
+
+
+def test_autorun_runs_on_the_surface_of_the_config_or_the_option(tmp_path, log_dir, capsys):
+    plain, bottle, ball = (tmp_path / f"{name}.db" for name in ("plain", "bottle", "ball"))
+    assert _autorun(write_config(tmp_path), plain, generations=3) == 0
+    assert _surfaces(plain) == {("torus", 1, "square")}
+    config = write_config(tmp_path, grid__surface="klein")
+    assert _autorun(config, bottle, generations=3, shape="random", sessions=6) == 0
+    assert {(surface, wrap) for surface, wrap, _ in _surfaces(bottle)} == {("klein", None)}
+    assert _autorun(config, ball, "--surface", "sphere", generations=3) == 0
+    assert _surfaces(ball) == {("sphere", None, "square")}
+
+
+def test_autorun_draws_rules_for_the_surfaces_neighbour_count(tmp_path, log_dir, capsys):
+    """A square cell of the hyperbolic plane has 12 neighbours, and its rules can name them."""
+    db = tmp_path / "run.db"
+    assert (
+        _autorun(write_config(tmp_path), db, "--surface", "hyperbolic", sessions=12, generations=1)
+        == 0
+    )
+    conn = sqlite3.connect(db)
+    rules = conn.execute("SELECT birth, survive FROM lifeform_meta").fetchall()
+    conn.close()
+    named = {n for half in rules for text in half for n in parse_counts(text)}
+    assert max(named) > 8 and named <= set(range(13))
+
+
+def test_autorun_says_which_shape_cannot_make_the_surface(tmp_path, log_dir, capsys):
+    db = tmp_path / "run.db"
+    status = _autorun(write_config(tmp_path), db, "--surface", "sphere", shape="random")
+    assert status == cli.EXIT_USAGE
+    err = capsys.readouterr().err
+    assert "the configured sphere 12x12 grid cannot be run as hexagon" in err
+    assert err.count("\n") == 1 and not db.exists()
+
+
+def test_autorun_will_not_put_another_surface_into_a_db_from_before_the_setting(
+    tmp_path, log_dir, capsys
+):
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(_SCHEMAS[3] + "PRAGMA user_version = 3;")
+    conn.close()
+    config = write_config(tmp_path)
+    assert _autorun(config, db, "--surface", "mobius") == cli.EXIT_USAGE
+    err = capsys.readouterr().err
+    assert "surface = 'mobius'" in err and "new file" in err and "Traceback" not in err
+    assert _autorun(config, db, "--surface", "plane", generations=3) == 0  # wrap can say that
+
+
+def test_the_surface_option_is_one_of_the_surfaces(capsys):
+    parse = cli._build_parser().parse_args
+    assert parse(["ui"]).surface is None
+    for surface in SURFACES:
+        assert parse(["ui", "--surface", surface]).surface == surface
+    with pytest.raises(SystemExit):
+        parse(["ui", "--surface", "teapot"])
+    assert "invalid choice: 'teapot'" in capsys.readouterr().err
+
+
+def test_ui_checks_the_grid_against_the_surface_it_is_given(tmp_path, log_dir, capsys, monkeypatch):
+    """The config was checked with its own surface; --surface can ask for one its size or shape
+    cannot make. One line, exit 2, no window."""
+    started = []
+    app = types.SimpleNamespace(
+        App=lambda config: types.SimpleNamespace(run=lambda: started.append(config.grid.joined_as))
+    )
+    monkeypatch.setitem(sys.modules, "latticelife.ui.app", app)
+    config = write_config(tmp_path, grid__width=13, grid__height=12)
+    assert cli.main(["ui", "--config", str(config), "--surface", "klein"]) == 0
+    assert started == ["klein"]
+    assert cli.main(["ui", "--config", str(config), "--surface", "sphere"]) == cli.EXIT_USAGE
+    err = capsys.readouterr().err
+    assert "--surface sphere" in err and "even width (got 13)" in err and err.count("\n") == 1
+    assert started == ["klein"]
 
 
 def test_autorun_runs_every_planned_generation_through_sudden_death(tmp_path, log_dir, capsys):
@@ -473,7 +559,7 @@ def test_autorun_refuses_a_db_that_is_not_schema_v2(tmp_path, log_dir, capsys):
     before = db.read_bytes()
 
     assert _autorun(write_config(tmp_path), db) == cli.EXIT_USAGE
-    assert "not a LatticeLife schema v2 or v3 database" in capsys.readouterr().err
+    assert "not a LatticeLife schema v2, v3 or v4 database" in capsys.readouterr().err
     assert db.read_bytes() == before
 
 
@@ -491,7 +577,7 @@ def test_autorun_refuses_another_apps_db_that_also_uses_user_version_2(tmp_path,
     assert _autorun(write_config(tmp_path), db) == cli.EXIT_USAGE
     err = capsys.readouterr().err
     assert err.startswith("latticelife autorun: ") and err.count("\n") == 1
-    assert "not a LatticeLife schema v2 or v3 database (user_version=2, tables: users" in err
+    assert "not a LatticeLife schema v2, v3 or v4 database (user_version=2, tables: users" in err
     assert db.read_bytes() == before
     assert not Path(f"{db}-wal").exists()
 

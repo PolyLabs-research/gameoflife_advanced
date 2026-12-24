@@ -19,13 +19,17 @@ the runs. See [What has been found with it](#what-has-been-found-with-it).
 ## What it does
 
 - **Three lattices, one rule.** Square grids with 8 neighbours, hexagon grids with 6, and
-  triangle grids with 3 (edge) or 12 (edge+vertex), wrapped into a torus or bounded. A shape is
-  an adjacency array (`docs/adjacency.md`); the update rule never knows which one it was given.
+  triangle grids with 3 (edge) or 12 (edge+vertex). A shape is an adjacency array
+  (`docs/adjacency.md`); the update rule never knows which one it was given.
+- **Nine surfaces.** The sheet of cells can be joined into a cylinder, a Möbius strip, a torus, a
+  Klein bottle, a sphere, a projective plane or a double torus, left flat with an edge, or
+  replaced by a patch of the hyperbolic plane. Every cell stays one unit: none is stretched, cut or
+  folded, so a surface is only a list of which side meets which (`docs/surfaces.md`).
 - **Up to ten species** on one grid, each with its own outer-totalistic `B/S` rule, competing
   for cells. Who is born where two species could be is a setting, the **tie-break**: a random
   draw, nobody, the locally stronger species, or a draw weighted by local strength.
 - **An interactive app** with live editing by clicking, a population chart per species, alerts
-  for a sudden population crash and for stasis, and a 3D view of the wrapped grid on its torus.
+  for a sudden population crash and for stasis, and a 3D view of the grid on its surface.
 - **Headless instruments.** `autorun` records every generation of batches of sessions to
   SQLite, `discover` runs a (mu+lambda) search for rules near criticality, and `census`,
   `sweep`, `soup` and `damage` give exact periods, phase diagrams, object catalogues and damage
@@ -43,6 +47,10 @@ the runs. See [What has been found with it](#what-has-been-found-with-it).
   The names are pinned by tests, and any change to them is noted in `docs/CHANGELOG.md`.
 
 ## Screenshots
+
+![Three species on each of the nine surfaces: a flat plane, a cylinder, a Möbius strip, a torus, a Klein bottle, a sphere, a projective plane, a double torus and the hyperbolic plane](docs/images/surfaces.png)
+
+<sub>The nine surfaces, each with three competing species: the 3D view (<code>V</code>), and the hyperbolic plane's disc.</sub>
 
 <table>
   <tr>
@@ -67,6 +75,16 @@ the runs. See [What has been found with it](#what-has-been-found-with-it).
   </tr>
   <tr>
     <td>
+      <img src="docs/images/ui-double-torus.png" alt="Two species on a double torus, drawn as a flat sheet with its joined sides marked in matching shades">
+      <br><sub>A double torus as its flat sheet. Sides in the same shade are joined: each half is a torus, and the short line across each is the door between them. The dots are its two curved corners.</sub>
+    </td>
+    <td>
+      <img src="docs/images/ui-hyperbolic.png" alt="Three species on a patch of the hyperbolic plane, drawn as a disc of squares that shrink towards the rim">
+      <br><sub>The hyperbolic plane, where five squares meet at every corner. They are all the same size; the picture shrinks the far ones.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td>
       <img src="docs/images/ui-help.png" alt="The keyboard shortcuts overlay">
       <br><sub>The shortcuts overlay (<code>?</code> or <code>F1</code>).</sub>
     </td>
@@ -84,6 +102,7 @@ Every image is rendered by `scripts/screenshots.py` without a display, from seed
 
 ```bash
 uv run python -m latticelife.cli ui                                    # interactive pygame app
+uv run python -m latticelife.cli ui --surface klein                    # ... on a Klein bottle
 uv run python -m latticelife.cli autorun --sessions 10 --generations 200 --shape random
 uv run python -m latticelife.cli discover --minutes 30                 # (mu+lambda) rule search
 uv run python -m latticelife.cli census --shape hexagon --rules dual   # every rule's exact fate
@@ -101,7 +120,7 @@ the time to a first repeat or to extinction (exact or a bound), every seed's dam
 object sizes. See `docs/experiments.md`; the interface other projects use is kept stable and
 changes are noted in `docs/CHANGELOG.md`.
 
-3D torus rendering (the `V` key in `ui`) needs the optional extra: `uv sync --extra torus`.
+The 3D view (the `V` key in `ui`) needs the optional extra: `uv sync --extra torus`.
 
 Requires Python 3.12 or 3.13: the locked pygame and moderngl releases ship wheels for those only.
 
@@ -190,8 +209,15 @@ In more detail:
 ## Configuration
 
 Every tunable lives in `config/default.toml` (pass `--config PATH` for another file). Each key is
-checked when the file loads, and a bad value stops the command with an error naming the key. With
-wrap on, hexagon grids need an even width and triangle grids an even width and height.
+checked when the file loads, and a bad value stops the command with an error naming the key.
+
+**The surface.** `grid.surface` (or `ui` and `autorun`'s `--surface`, or the app's Surface list) says
+how the sheet of cells is joined up: `plane`, `cylinder`, `mobius`, `torus`, `klein`, `sphere`,
+`projective`, `double-torus` or `hyperbolic`. Without it `grid.wrap` chooses, as it always did: a
+torus (true) or a flat plane (false). Which sizes can make which surface depends on the cells: on a
+torus hexagon grids need an even width and triangle grids an even width and height. A size that
+does not fit is refused with the reason. [docs/surfaces.md](docs/surfaces.md) has the sizes, what
+each surface is, and what happens to a glider on it.
 
 Relative output paths in a config (`recording.db_path`, `discovery.checkpoint_path`,
 `discovery.discovered_path`, `logging.dir`) resolve against the project root (the nearest folder
@@ -229,9 +255,10 @@ digits.
 `autorun` records every generation of every session (a sudden-death alert does not end a
 session early). Ctrl+C or SIGTERM stops it with everything recorded so far written and exit
 status 130. It will not write into a `--db` file that is not a LatticeLife recording database.
-A new database records each session's tie-break and each generation's contested cells. One
-made before the tie-break was a setting is left as it is and takes only sessions that draw at
-random, which is what every session in it did: record another tie-break into a new file.
+A new database records each session's surface and tie-break and each generation's contested cells.
+One made before the tie-break was a setting is left as it is and takes only sessions that draw at
+random, which is what every session in it did; one made before the surface was a setting takes
+only tori and flat planes. Record anything else into a new file.
 
 `discover` keeps one checkpoint per search configuration (shape, triangle mode, `grid_size`,
 `steps`, `freeze_window` and the `[criticality]` settings) under `discovery.checkpoint_path`, so

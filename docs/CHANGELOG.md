@@ -35,6 +35,27 @@ documented default (see `observables.no_repeat_before`).
 
 ## Unreleased
 
+- **Surfaces** (`core.surfaces`, `core.hyperbolic`; `grid.surface`; `ui --surface`, `autorun
+  --surface`; the app's Surface list, where the Wrap button was). The sheet of cells can be joined
+  into a cylinder, a Möbius strip, a Klein bottle, a sphere, a projective plane or a double torus
+  as well as a torus, or be a patch of the hyperbolic plane. Every cell stays one unit, so a
+  surface is a list of which side of which cell meets which (`join`), and its neighbours, its Euler
+  number, edges and sides (`topology`) and its curved corners are read off that list. The key is
+  optional: a config without it keeps what `wrap` says. `build_adjacency` and
+  `validate_dimensions` are as they were, and the plane and the torus are their arrays still.
+  `LatticeGrid` takes `surface=`; without it `wrap` decides. See `docs/surfaces.md`.
+- **The app shows the surface.** The 2D view marks the sides that are joined in matching shades and
+  the curved corners with a dot, and says in a line what the surface is. The hyperbolic plane is
+  drawn, and edited, as a disc. The 3D view draws every other surface in its own shape: a bounded
+  grid is now a flat sheet there instead of a torus with its seam left open, and square cells have
+  grid lines in 3D, as hexagons and triangles did.
+- **Recorder schema v4.** A new database records each session's surface
+  (`session_metadata.surface`); `wrap` is NULL on a surface that is neither a torus nor a flat
+  plane. A schema v2 or v3 database is not converted: it takes tori and planes as before and
+  refuses a session on any other surface. `observables.density_series` leaves those sessions out,
+  since its rows have no field to tell them apart.
+- The experiments are unchanged: `torus_config` and discovery run on a torus whatever the config's
+  surface is.
 - **Several species without the app** (`experiments.competition`): the first experiment that
   runs more than one species. `species_start` seeds a wrapped grid with a chosen density and
   chosen shares (every cell independently); `competition_point` runs it under a named

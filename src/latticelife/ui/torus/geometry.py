@@ -1,4 +1,4 @@
-"""Torus mesh for the 3D view (§6.14).
+"""Torus mesh for the 3D view (§6.14). `shapes.py` has the other surfaces.
 
 The torus lies in the xy-plane around the z axis. A surface point at major angle theta (around
 the ring) and minor angle phi (around the tube) is

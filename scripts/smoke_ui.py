@@ -15,7 +15,8 @@ os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 import pygame
 
 from latticelife.config import DEFAULT_CONFIG_PATH, load_config
-from latticelife.core.geometries import SHAPES, validate_dimensions
+from latticelife.core.geometries import SHAPES
+from latticelife.core.surfaces import validate_surface
 from latticelife.ui.app import App
 
 
@@ -31,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     for shape in shapes:
         grid = replace(config.grid, shape=shape)
         try:
-            validate_dimensions(shape, grid.width, grid.height, grid.wrap, grid.triangle_mode)
+            validate_surface(shape, grid.width, grid.height, grid.joined_as, grid.triangle_mode)
         except ValueError as exc:
             print(f"SMOKE-FAIL ({shape}): {exc}")
             return 1
