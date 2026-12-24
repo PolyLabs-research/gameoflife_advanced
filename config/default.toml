@@ -8,7 +8,18 @@
 shape = "square"            # square | hexagon | triangle
 width = 50                  # with wrap: hexagon needs an even width, triangle even width+height
 height = 50
-wrap = true
+wrap = true                 # true: joined into a torus; false: a flat plane with an edge
+# How the sheet is joined up. Name one of these and wrap is not read (docs/surfaces.md):
+#   plane         a flat sheet with an edge
+#   cylinder      left joined to right
+#   mobius        left joined to right upside down: one side, one edge
+#   torus         left to right, top to bottom
+#   klein         a torus with one pair of sides upside down: no edge, one side
+#   sphere        a tube folded shut at both ends, as a pillowcase
+#   projective    both pairs of sides joined the other way round: no edge, one side
+#   double-torus  two tori joined through a door: two holes
+#   hyperbolic    width x height cells of the plane where one cell too many meets at every corner
+# surface = "klein"
 triangle_mode = "edge+vertex"   # edge | edge+vertex
 
 [simulation]

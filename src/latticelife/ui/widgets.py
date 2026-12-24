@@ -457,7 +457,7 @@ class Dropdown:
     _list_rect: pygame.Rect | None = field(default=None, init=False)
 
     ITEM_HEIGHT = 28
-    MAX_HEIGHT = 200
+    MAX_HEIGHT = 260  # nine options, all the surfaces, with no need to scroll
     SCROLL_SPEED = 20
 
     def open(self) -> None:

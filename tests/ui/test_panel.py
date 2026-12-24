@@ -10,9 +10,11 @@ import pytest
 
 from latticelife.core.lifeform import Lifeform
 from latticelife.core.rules import Rule
+from latticelife.core.surfaces import SURFACES
 from latticelife.ui import panel as panel_module
 from latticelife.ui import widgets
 from latticelife.ui.panel import SettingsPanel
+from latticelife.ui.seams import SURFACE_LABELS
 
 CONWAY = Rule(birth={3}, survive={2, 3})
 
@@ -217,25 +219,29 @@ def test_set_lifeforms_rewrites_the_species_rows(config, font):
 # --- event dispatch, collapsing and scrolling, driven through the real App ------------------
 
 
-def _open_shape_list(app, u):
-    u.click(app.settings_panel.shape_dropdown.rect.center)
+def _open_list(dropdown, u):
+    u.click(dropdown.rect.center)
     u.frame()  # the open list is laid out when drawn
-    return dict(app.settings_panel.shape_dropdown._option_rects)
+    return dict(dropdown._option_rects)
+
+
+def _open_shape_list(app, u):
+    return _open_list(app.settings_panel.shape_dropdown, u)
 
 
 def test_an_open_shape_list_takes_the_click_for_itself(make_app, ui):
-    """F0: choosing 'triangle' also toggled the Wrap button under it, and 'hexagon' focused
-    Height."""
+    """F0: choosing 'triangle' also pressed the button under it (then Wrap, now the Surface
+    list), and 'hexagon' focused Height."""
     app = make_app()
     u = ui(app)
     u.frame()
     panel = app.settings_panel
 
     options = _open_shape_list(app, u)
-    assert options["triangle"].colliderect(panel.wrap_button.rect)
+    assert options["triangle"].colliderect(panel.surface_dropdown.rect)
     u.click(options["triangle"].center)
     assert panel.shape_dropdown.selected == "triangle"
-    assert panel.config.grid.wrap is True
+    assert panel.surface_dropdown.selected == "Torus" and not panel.surface_dropdown.active
 
     options = _open_shape_list(app, u)
     assert options["hexagon"].colliderect(panel.height_input.rect)
@@ -283,12 +289,12 @@ def test_collapsed_sections_get_no_clicks(make_app, ui):
     old_shape = panel.shape_dropdown.rect.copy()
 
     u.click(panel.grid_section.header_rect.center)  # collapse Grid
-    assert panel.wrap_button.rect.size == (0, 0) and panel.height_input.rect is None
+    assert panel.surface_dropdown.rect is None and panel.height_input.rect is None
     u.click(old_shape.center)  # now the Speed header: no ghost Shape list
     assert not panel.shape_dropdown.active
     u.click(panel.speed_section.header_rect.center)  # re-expand Speed
     u.click(panel.species_section.header_rect.center)
-    assert panel.config.grid.wrap is True  # hidden Wrap untouched
+    assert not panel.surface_dropdown.active  # hidden Surface untouched
     u.click(panel.fps_slider.rect.center)
     assert not panel.height_input.active and not panel.width_input.active
 
@@ -378,13 +384,105 @@ def test_apply_reads_width_height_shape_and_rules_into_the_right_fields(config, 
         assert lifeforms[1] == Lifeform(2, Rule(birth={1}, survive={4, 5}))
 
 
-def test_wrap_is_staged_until_apply(config, font):
+def test_the_surface_is_staged_until_apply(make_app, ui):
+    app = make_app()
+    u = ui(app)
+    u.frame()
+    panel = app.settings_panel
+    assert panel.surface_dropdown.selected == "Torus"
+    options = _open_list(panel.surface_dropdown, u)
+    assert list(options) == list(SURFACE_LABELS.values())  # all nine, with no scrolling
+    u.click(options["Flat plane"].center)
+    assert panel.surface_dropdown.selected == "Flat plane"
+    assert app.session.grid.surface == "torus"
+    u.click(panel.apply_button.rect.center)
+    assert app.session.grid.surface == "plane" and app.config.grid.wrap is False
+
+
+def test_every_surface_can_be_chosen_and_applied(make_app, ui):
+    app = make_app()
+    u = ui(app)
+    u.frame()
+    panel = app.settings_panel
+    for name in SURFACES:
+        u.click(_open_list(panel.surface_dropdown, u)[SURFACE_LABELS[name]].center)
+        u.click(panel.apply_button.rect.center)
+        assert panel.error is None
+        assert app.config.grid.joined_as == app.session.grid.surface == name
+        assert app.settings_panel.surface_dropdown.selected == SURFACE_LABELS[name]
+
+
+def test_an_open_surface_list_takes_the_click_and_the_wheel_for_itself(make_app, ui):
+    """It lies over the Speed and Species sections."""
+    app = make_app()
+    u = ui(app)
+    u.frame()
+    panel = app.settings_panel
+    options = _open_list(panel.surface_dropdown, u)
+    assert options["Cylinder"].colliderect(panel.speed_section.header_rect)
+    fps = panel.fps_slider.value
+    u.wheel(-1, over=options["Torus"].center)
+    assert panel.scroll_y == 0
+    u.click(options["Cylinder"].center)
+    assert panel.surface_dropdown.selected == "Cylinder"
+    assert panel.speed_section.expanded and panel.fps_slider.value == fps
+
+    _open_list(panel.surface_dropdown, u)
+    u.click(panel.shape_dropdown.rect.center)  # only closes the open list
+    assert not panel.surface_dropdown.active and not panel.shape_dropdown.active
+    _open_list(panel.surface_dropdown, u)
+    u.key(pygame.K_ESCAPE, "\x1b")
+    assert not panel.surface_dropdown.active
+
+
+@pytest.mark.parametrize(
+    ("shape", "surface", "width", "height", "message", "flagged"),
+    [
+        ("hexagon", "mobius", 50, 50, "odd width", ["width"]),
+        ("square", "sphere", 51, 50, "even width", ["width"]),
+        ("triangle", "sphere", 50, 50, "divides by 4", ["width"]),
+        ("triangle", "klein", 50, 51, "even width and height", ["height"]),
+        ("triangle", "mobius", 51, 50, "both even or both odd", ["width", "height"]),
+        ("square", "double-torus", 7, 2, "at least 8 x 3", ["width", "height"]),
+        # No size would do: the message says so, and no size field is to blame.
+        ("hexagon", "sphere", 50, 50, "Use squares or triangles", []),
+    ],
+)
+def test_a_surface_the_sheet_cannot_make_is_refused(
+    config, font, shape, surface, width, height, message, flagged
+):
     panel, applied = _make_panel(config, [Lifeform(1, CONWAY)], font)
-    panel._toggle_wrap()
-    assert applied == []
-    assert panel.wrap_button.text == "Wrap: Off"
+    panel.shape_dropdown.selected = shape
+    panel.surface_dropdown.selected = SURFACE_LABELS[surface]
+    panel.width_input.text, panel.height_input.text = str(width), str(height)
     _click_apply(panel)
-    assert applied[0][0].grid.wrap is False
+    assert applied == [] and message in panel.error
+    outlined = [name for name in ("width", "height") if getattr(panel, f"{name}_input").invalid]
+    assert outlined == flagged
+    # The message is short enough to be shown whole on the narrowest panel.
+    lines = panel_module._wrap_text(panel.error, font, 240 - 32)
+    assert len(lines) <= panel_module.MAX_ERROR_LINES
+
+
+def test_the_count_limit_and_random_rules_follow_the_surface(config, font):
+    """A square cell of the hyperbolic plane has 12 neighbours, not 8."""
+    panel, applied = _make_panel(config, [Lifeform(1, CONWAY)], font)
+    birth = panel.rule_inputs[0][0]
+    birth.text = "3,12"
+    _click_apply(panel)
+    assert applied == [] and "12 exceeds the 8 neighbours" in panel.error
+    panel.surface_dropdown.selected = SURFACE_LABELS["hyperbolic"]
+    _click_apply(panel)
+    assert applied[-1][1][0].rule.birth == {3, 12}
+    birth.text = "13"
+    _click_apply(panel)
+    assert len(applied) == 1 and "13 exceeds the 12 neighbours" in panel.error
+
+    named = set()
+    for _ in range(60):
+        panel._randomize_rule(0)
+        named |= {int(n) for n in birth.text.split(",") if n}
+    assert named == set(range(13))
 
 
 def test_raising_the_count_adds_rows_with_placeholders(config, font):

@@ -3,12 +3,15 @@
 import json
 import os
 import signal
+from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from latticelife.config import load_config
 from latticelife.core.rules import Rule
+from latticelife.discovery.es import _session_config_for_discovery
 from latticelife.experiments.harness import (
     append_jsonl,
     map_tasks,
@@ -27,6 +30,20 @@ def test_torus_config_sets_one_species_on_a_wrapped_square_torus():
     assert config.grid.wrap is True
     assert config.simulation.n_lifeforms == 1
     assert config.simulation.initial_alive_percentage == 0.3
+
+
+def test_experiments_and_discovery_run_on_a_torus_whatever_the_configs_surface():
+    """Their records and scores say nothing of a surface, so a config set to a Klein bottle for
+    the app must not change what they measure."""
+    plain = load_config(DEFAULT_CONFIG_PATH)
+    bottle = replace(plain, grid=plain.grid.join_as("klein"))
+    assert torus_config(bottle, "hexagon", 12, 0.3) == torus_config(plain, "hexagon", 12, 0.3)
+    assert _session_config_for_discovery(bottle, "square") == _session_config_for_discovery(
+        plain, "square"
+    )
+    rule = Rule(birth={3}, survive={2, 3})
+    a, b = (single_species_session(c, rule, "square", 12, 0.5, seed=3) for c in (plain, bottle))
+    assert b.grid.surface == "torus" and np.array_equal(a.grid.adjacency, b.grid.adjacency)
 
 
 def test_single_species_session_is_reproducible_and_refuses_seed_zero():

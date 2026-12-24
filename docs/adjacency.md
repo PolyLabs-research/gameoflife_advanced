@@ -5,6 +5,10 @@ Geometry is data: every lattice shape is expressed as an adjacency structure bui
 of shape `(n_cells, max_degree)`, padded with `-1`. Cell index = `r * width + c`. There is exactly
 one update rule (`core.lattice`); it consumes this adjacency uniformly regardless of shape.
 
+This page is about the lattices, wrapped into a torus or bounded. The other surfaces a sheet can be
+joined into, from a cylinder to a double torus, are built on the same conventions by
+`core.surfaces.surface_adjacency` and described in [surfaces.md](surfaces.md).
+
 ## Degree table (wrap, all cells)
 
 | shape    | mode           | degree |

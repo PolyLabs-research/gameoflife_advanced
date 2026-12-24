@@ -210,7 +210,9 @@ def _session_config_for_discovery(config: Config, shape: str) -> Config:
     grid_size = discovery_cfg.grid_size
     return replace(
         config,
-        grid=replace(config.grid, shape=shape, width=grid_size, height=grid_size, wrap=True),
+        grid=replace(
+            config.grid, shape=shape, width=grid_size, height=grid_size, wrap=True, surface=None
+        ),
         simulation=replace(config.simulation, initial_alive_percentage=0.5, n_lifeforms=1),
         metrics=replace(config.metrics, cluster_stride=discovery_cfg.steps + 1),
     )

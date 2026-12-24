@@ -26,8 +26,8 @@ and print a JSON summary on stdout. Ctrl+C, SIGTERM or SIGHUP stop a run with ev
 so far written (exit status 130). `--workers N` runs tasks in N processes; records then arrive in
 completion order, which changes nothing about their content. `--config` supplies the triangle
 neighbourhood (`grid.triangle_mode`), the static threshold and alert settings a session needs,
-and `simulation.seed` for `--rules random:N`; the grid shape, size and wrap come from the
-command itself. Argument problems that depend on each other (a count above the lattice's degree,
+and `simulation.seed` for `--rules random:N`; the grid shape and size come from the command
+itself, and the grid is always a torus, whatever surface the config's own is on. Argument problems that depend on each other (a count above the lattice's degree,
 a torus size the shape cannot wrap) are one line on stderr with exit status 2.
 
 The modules behind the commands (`latticelife.experiments.census`, `sweeps`, `objects`,

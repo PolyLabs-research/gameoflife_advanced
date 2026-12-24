@@ -1,14 +1,15 @@
-"""The 3D torus view inside the app window (§6.14, V key).
+"""The 3D view inside the app window (§6.14, V key): the grid on its surface, a torus or any other
+that has a shape in space (`shapes.py`).
 
 The window stays an ordinary pygame surface: the panel, chart, stat cards and overlays are drawn
-exactly as in 2D. The torus is rendered offscreen — a standalone OpenGL 3.3 context (EGL first,
+exactly as in 2D. The surface is rendered offscreen — a standalone OpenGL 3.3 context (EGL first,
 then the platform's default), a framebuffer the size of the grid area — read back, and blitted
 into the grid area each frame. So the 3D view needs no OpenGL window, never fights pygame for
 the display, and runs the same with or without a desktop.
 
-`TorusView.draw` follows the grid it is given every frame (shape, size, palette, static
+`TorusView.draw` follows the grid it is given every frame (shape, size, surface, palette, static
 threshold), so a new session from Apply or New, or a resized window, needs no rebuild: the
-texture, framebuffer and camera aspect follow on the next draw. Mouse input reaches the camera
+texture, mesh, framebuffer and camera aspect follow on the next draw. Mouse input reaches the camera
 through `handle_event`. `release()` frees every GL object, and the context if the view made it;
 the app calls it when it leaves 3D or exits.
 
@@ -35,7 +36,7 @@ from latticelife.ui.torus.camera import OrbitalCamera
 from latticelife.ui.torus.torus_renderer import TorusRenderer
 
 GL_VERSION = 330
-# Multisampling for smooth torus edges, when the GPU offers it.
+# Multisampling for smooth edges, when the GPU offers it.
 SAMPLES = 4
 
 
@@ -61,7 +62,7 @@ def _first_line(exc: BaseException) -> str:
 
 
 class TorusView:
-    """Renders the grid on a torus into the grid area of a pygame surface."""
+    """Renders the grid on its surface into the grid area of a pygame surface."""
 
     def __init__(
         self,
@@ -102,7 +103,7 @@ class TorusView:
         return self._target, self._resolved
 
     def draw(self, surface: pygame.Surface, area: pygame.Rect, grid: LatticeGrid, palette) -> None:
-        """Advance the camera one frame and draw the torus over `area` of `surface`."""
+        """Advance the camera one frame and draw the grid's surface over `area` of `surface`."""
         if self.ctx is None:
             raise RuntimeError("the 3D view has been released")
         area = pygame.Rect(area)

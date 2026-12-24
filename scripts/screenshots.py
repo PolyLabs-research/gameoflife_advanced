@@ -1,7 +1,8 @@
 """Render the README's images into docs/images without a display (SDL dummy driver): the app at
-its 1200 x 800 window on each lattice, the 3D torus view (the `[torus]` extra and an OpenGL 3.3
-driver; EGL works headless), the help overlay, an alert, and a banner of the three lattices
-drawn grid-only. Every run is seeded, so running it again reproduces the same images.
+its 1200 x 800 window on each lattice and on two of the surfaces, the 3D view (the `[torus]` extra
+and an OpenGL 3.3 driver; EGL works headless), the help overlay, an alert, a banner of the three
+lattices drawn grid-only, and all the surfaces side by side. Every run is seeded, so running it
+again reproduces the same images.
 
     uv run python scripts/screenshots.py            # all of them
     uv run python scripts/screenshots.py banner ui-torus
@@ -21,12 +22,13 @@ os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 import pygame
 
 from latticelife.config import DEFAULT_CONFIG_PATH, Config, load_config
-from latticelife.core.geometries import validate_dimensions
 from latticelife.core.lifeform import Lifeform
 from latticelife.core.rules import Rule
+from latticelife.core.surfaces import SURFACES, validate_surface
 from latticelife.session.session import SimulationSession
 from latticelife.ui import render
-from latticelife.ui.app import BACKGROUND_COLOR, App
+from latticelife.ui.app import BACKGROUND_COLOR, CHART_AXIS_COLOR, App, FontManager
+from latticelife.ui.seams import surface_label
 
 DEFAULT_OUT = Path(__file__).resolve().parent.parent / "docs" / "images"
 
@@ -40,6 +42,22 @@ BANNER_TILES = (
     ("hexagon", 40, 34, ("B2/S34", "B24/S34", "B2/S345")),
     ("triangle", 80, 46, ("B34/S345", "B45/S3456", "B4/S345")),
 )
+# The surfaces, three to a row: the sheet's size in square cells, and the 3D camera at (azimuth,
+# elevation, distance). The hyperbolic plane is drawn as its disc.
+SURFACE_TILE = (392, 340)
+SURFACE_TILES: dict[str, tuple[int, int, tuple[float, float, float] | None]] = {
+    "plane": (54, 36, (0.45, 0.3, 3.7)),
+    "cylinder": (72, 36, (0.6, 0.45, 3.6)),
+    "mobius": (100, 34, (2.6, 0.6, 3.5)),
+    "torus": (72, 30, (0.7, 0.6, 3.5)),
+    "klein": (72, 36, (0.55, 0.3, 3.6)),
+    "sphere": (72, 36, (0.75, 0.35, 3.7)),
+    "projective": (54, 54, (0.95, 0.35, 3.5)),
+    "double-torus": (92, 34, (0.3, 0.8, 3.1)),
+    "hyperbolic": (40, 40, None),
+}
+LIFE_RULES = ("B3/S23", "B36/S23", "B3/S238")
+HYPERBOLIC_RULES = ("B34/S23", "B35/S345", "B345/S23")
 SEED = 11
 
 
@@ -56,9 +74,10 @@ def _configure(
     *,
     seed: int = SEED,
     density: float | None = None,
+    surface: str = "torus",
 ) -> Config:
-    grid = replace(config.grid, shape=shape, width=width, height=height, wrap=True)
-    validate_dimensions(shape, width, height, True, grid.triangle_mode)
+    grid = replace(config.grid, shape=shape, width=width, height=height).join_as(surface)
+    validate_surface(shape, width, height, surface, grid.triangle_mode)
     simulation = replace(config.simulation, n_lifeforms=n_species, seed=seed)
     if density is not None:
         simulation = replace(simulation, initial_alive_percentage=density)
@@ -136,6 +155,52 @@ def banner(config: Config, path: Path) -> None:
         pygame.quit()
 
 
+def surfaces(config: Config, path: Path) -> None:
+    """Every surface with three species on it, each under its name."""
+    from latticelife.ui.torus.view import TorusView, create_offscreen_context  # the [torus] extra
+
+    pygame.init()
+    pygame.display.set_mode((1, 1))
+    tile_w, tile_h = SURFACE_TILE
+    rows = -(-len(SURFACES) // 3)
+    picture = pygame.Surface((3 * tile_w + 2 * GAP, rows * tile_h + (rows - 1) * GAP))
+    picture.fill(BACKGROUND_COLOR)
+    font = FontManager().get("base")
+    ctx = create_offscreen_context()
+    try:
+        for i, surface in enumerate(SURFACES):
+            width, height, camera = SURFACE_TILES[surface]
+            lifeforms = _lifeforms(HYPERBOLIC_RULES if camera is None else LIFE_RULES)
+            session = SimulationSession(
+                _configure(config, "square", width, height, len(lifeforms), surface=surface),
+                lifeforms,
+                auto_pause=False,
+            )
+            session.run(70)
+            palette = render.build_palette(lifeforms)
+            corner = (i % 3 * (tile_w + GAP), i // 3 * (tile_h + GAP))
+            label = font.render(surface_label(surface), True, CHART_AXIS_COLOR)
+            area = pygame.Rect(corner, SURFACE_TILE)
+            area = pygame.Rect(area.x, area.y + 20, area.width, area.height - 20)
+            if camera is None:
+                layout = render.fit_grid("square", width, height, area.inflate(0, -16), surface)
+                layout = replace(layout, left=area.centerx - layout.diameter // 2)
+                render.GeometricRenderer(BACKGROUND_COLOR).draw(
+                    picture, session.grid, palette, layout
+                )
+            else:
+                view = TorusView(BACKGROUND_COLOR, ctx=ctx)
+                view.camera.auto_rotate = False
+                view.camera.azimuth, view.camera.elevation, view.camera.distance = camera
+                view.draw(picture, area, session.grid, palette)
+                view.release()
+            picture.blit(label, label.get_rect(midtop=(area.centerx, corner[1] + 2)))
+        pygame.image.save(picture, str(path))
+    finally:
+        ctx.release()
+        pygame.quit()
+
+
 def ui_square(config: Config, path: Path) -> None:
     _app_shot(
         _configure(config, "square", 50, 50, 2),
@@ -173,6 +238,24 @@ def ui_torus(config: Config, path: Path) -> None:
     )
 
 
+def ui_double_torus(config: Config, path: Path) -> None:
+    _app_shot(
+        _configure(config, "square", 60, 40, 2, surface="double-torus"),
+        _lifeforms(("B3/S23", "B36/S23")),
+        90,
+        path,
+    )
+
+
+def ui_hyperbolic(config: Config, path: Path) -> None:
+    _app_shot(
+        _configure(config, "square", 50, 50, 3, surface="hyperbolic"),
+        _lifeforms(HYPERBOLIC_RULES),
+        80,
+        path,
+    )
+
+
 def ui_help(config: Config, path: Path) -> None:
     _app_shot(
         _configure(config, "square", 50, 50, 1),
@@ -192,10 +275,13 @@ def ui_alert(config: Config, path: Path) -> None:
 
 SHOTS: dict[str, Callable[[Config, Path], None]] = {
     "banner": banner,
+    "surfaces": surfaces,
     "ui-square": ui_square,
     "ui-hexagon": ui_hexagon,
     "ui-triangle": ui_triangle,
     "ui-torus": ui_torus,
+    "ui-double-torus": ui_double_torus,
+    "ui-hyperbolic": ui_hyperbolic,
     "ui-help": ui_help,
     "ui-alert": ui_alert,
 }

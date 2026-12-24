@@ -22,7 +22,8 @@ os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 import pygame
 
 from latticelife.config import DEFAULT_CONFIG_PATH, load_config
-from latticelife.core.geometries import SHAPES, validate_dimensions
+from latticelife.core.geometries import SHAPES
+from latticelife.core.surfaces import validate_surface
 from latticelife.ui.app import App
 
 
@@ -32,7 +33,7 @@ def _rate(count: int, seconds: float) -> float:
 
 def bench(config, shape: str, size: int, frames: int) -> tuple[float, float, float]:
     grid = replace(config.grid, shape=shape, width=size, height=size)
-    validate_dimensions(shape, size, size, grid.wrap, grid.triangle_mode)
+    validate_surface(shape, size, size, grid.joined_as, grid.triangle_mode)
     app = App(replace(config, grid=grid))
     app.session.paused = True
     app._draw()  # the first, full draw is not the steady state

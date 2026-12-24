@@ -5,7 +5,7 @@ appears here, and only here in `src/`, for user-facing CLI output.
 
 Exit status: 0 success; 1 the discovery worker failed (crashed, did not stop, or another
 `discover` run holds the same lineage); 2 bad arguments, an invalid config, or a `--db` path
-that is not a LatticeLife schema v2 database, cannot be opened or written (a read-only file, a
+that is not a LatticeLife recording database, cannot be opened or written (a read-only file, a
 folder that cannot be written), or is locked by another process (each reported in one line on
 stderr, no traceback); 130 an `autorun` interrupted by Ctrl+C, SIGTERM or SIGHUP, after
 everything recorded so far has been flushed (or a `discover` whose worker a second Ctrl+C had
@@ -58,11 +58,13 @@ from latticelife.config import (
     load_config,
     log_dir_for,
     project_root_for,
+    validate_config,
 )
 from latticelife.core.geometries import SHAPES, max_degree, validate_dimensions
 from latticelife.core.lattice import TIE_BREAKS
 from latticelife.core.lifeform import Lifeform
 from latticelife.core.rules import Rule
+from latticelife.core.surfaces import SURFACES, neighbour_count, validate_surface
 from latticelife.discovery.worker import EXIT_LOCKED, STOP_SIGNALS, DiscoveryWorker
 from latticelife.experiments import census, damage, objects, observables, sweeps
 from latticelife.experiments.harness import grid_dimensions, parse_grid, read_jsonl
@@ -160,6 +162,19 @@ def _with_tie_break(config: Config, kind: str | None) -> Config:
     return replace(config, simulation=replace(config.simulation, tie_break=kind))
 
 
+_SURFACE_HELP = (
+    "how the sheet of cells is joined up (docs/surfaces.md). Default: the config's grid.surface, "
+    "or what its grid.wrap says"
+)
+
+
+def _with_surface(config: Config, surface: str | None) -> Config:
+    """`config` with `--surface` in place of its grid's surface, when the option was given."""
+    if surface is None:
+        return config
+    return replace(config, grid=config.grid.join_as(surface))
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="latticelife")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -170,6 +185,7 @@ def _build_parser() -> argparse.ArgumentParser:
     autorun.add_argument("--sessions", type=_positive_int, required=True)
     autorun.add_argument("--generations", type=_positive_int, required=True)
     autorun.add_argument("--shape", choices=(*SHAPES, "random"), default="random")
+    autorun.add_argument("--surface", choices=SURFACES, default=None, help=_SURFACE_HELP)
     autorun.add_argument("--db", type=Path, default=None)
     autorun.add_argument("--tie-break", choices=TIE_BREAKS, default=None, help=_TIE_BREAK_HELP)
     autorun.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
@@ -182,6 +198,7 @@ def _build_parser() -> argparse.ArgumentParser:
     discover.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
 
     ui = subparsers.add_parser("ui", help="Interactive pygame app.")
+    ui.add_argument("--surface", choices=SURFACES, default=None, help=_SURFACE_HELP)
     ui.add_argument("--tie-break", choices=TIE_BREAKS, default=None, help=_TIE_BREAK_HELP)
     ui.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
 
@@ -303,12 +320,12 @@ def _add_experiment_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _randomise_rules(
-    shape: str, triangle_mode: str, n_lifeforms: int, rng: random.Random
+    shape: str, triangle_mode: str, n_lifeforms: int, rng: random.Random, surface: str = "torus"
 ) -> list[Lifeform]:
     """Mirrors the legacy `game.py:randomise_lifeforms` sampling exactly: for each lifeform,
-    birth/survive are a sorted random sample of 1-4 values (capped at the shape's max degree)
-    drawn from the full neighbor-count range."""
-    max_n = max_degree(shape, triangle_mode)
+    birth/survive are a sorted random sample of 1-4 values (capped at the neighbours a cell of
+    the shape has on the surface) drawn from the full neighbor-count range."""
+    max_n = neighbour_count(shape, triangle_mode, surface)
     lifeforms = []
     for i in range(1, n_lifeforms + 1):
         birth = set(rng.sample(range(max_n + 1), rng.randint(1, min(4, max_n + 1))))
@@ -321,7 +338,7 @@ def _randomise_session_params(
     config: Config, shape_arg: str, rng: random.Random
 ) -> tuple[Config, list[Lifeform]]:
     """Mirrors the legacy `auto_run_simulations` randomization: shape, initial density, and
-    lifeform count/rules vary per session; grid dimensions/wrap/triangle_mode do not — the
+    lifeform count/rules vary per session; grid dimensions/surface/triangle_mode do not — the
     legacy auto-run never varied them either."""
     shape = shape_arg if shape_arg != "random" else rng.choice(SHAPES)
     initial_alive_percentage = rng.uniform(0.01, 0.9)
@@ -336,7 +353,9 @@ def _randomise_session_params(
             n_lifeforms=n_lifeforms,
         ),
     )
-    lifeforms = _randomise_rules(shape, config.grid.triangle_mode, n_lifeforms, rng)
+    lifeforms = _randomise_rules(
+        shape, config.grid.triangle_mode, n_lifeforms, rng, config.grid.joined_as
+    )
     return session_config, lifeforms
 
 
@@ -360,13 +379,14 @@ def _check_autorun_shapes(config: Config, shape_arg: str) -> None:
     another shape (`--shape`, or every shape with `random`), so check those up front rather than
     failing partway through a batch."""
     grid = config.grid
+    surface = grid.joined_as
     for shape in SHAPES if shape_arg == "random" else (shape_arg,):
         try:
-            validate_dimensions(shape, grid.width, grid.height, grid.wrap, grid.triangle_mode)
+            validate_surface(shape, grid.width, grid.height, surface, grid.triangle_mode)
         except ValueError as exc:
-            wrapped = "wrapped " if grid.wrap else ""
+            kind = {"torus": "wrapped ", "plane": ""}.get(surface, f"{surface} ")
             raise ConfigError(
-                f"--shape {shape_arg}: the configured {wrapped}{grid.width}x{grid.height} grid "
+                f"--shape {shape_arg}: the configured {kind}{grid.width}x{grid.height} grid "
                 f"cannot be run as {shape}: {exc}"
             ) from None
 
@@ -390,6 +410,7 @@ def run_autorun(args: argparse.Namespace) -> dict:
     """Run and record the batch. Returns the summary: `sessions` completed, `generations`
     recorded in total, the DB path, and `interrupted: true` when it was stopped early."""
     config = _with_tie_break(_load_config(args.config), args.tie_break)
+    config = _with_surface(config, args.surface)
     _check_autorun_shapes(config, args.shape)
     db_path = args.db if args.db is not None else Path(config.recording.db_path)
     try:
@@ -843,6 +864,12 @@ def run_ui(args: argparse.Namespace) -> None:
     from latticelife.ui.app import App
 
     config = _with_tie_break(_load_config(args.config), args.tie_break)
+    config = _with_surface(config, args.surface)
+    if args.surface is not None:  # the config was checked with its own surface, not this one
+        try:
+            validate_config(config)
+        except ConfigError as exc:
+            raise ConfigError(f"--surface {args.surface}: {exc}") from None
     App(config).run()
 
 

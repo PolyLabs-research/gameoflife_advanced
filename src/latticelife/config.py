@@ -2,12 +2,12 @@
 
 `load_config()` validates everything it loads (`validate_config()`): each table must have exactly
 its known keys, each value the right type and range, and the grid (plus discovery's always-wrapped
-`grid_size`, for every shape) must pass `core.geometries.validate_dimensions`. Any problem raises
-`ConfigError` naming the `section.key` — a bad value fails at load time, before a session, a
-recording or a discovery run has started on it. Cross-field rules that only a discovery run cares
-about (`validate_discovery_config`: `discovery.steps` must leave room to detect a freeze) are
-checked only when the `discover` command loads the config (`load_config(..., for_discovery=True)`),
-so they never stop `ui` or `autorun`.
+`grid_size`, for every shape) must be one its surface can be made of
+(`core.surfaces.validate_surface`). Any problem raises `ConfigError` naming the `section.key` — a
+bad value fails at load time, before a session, a recording or a discovery run has started on it.
+Cross-field rules that only a discovery run cares about (`validate_discovery_config`:
+`discovery.steps` must leave room to detect a freeze) are checked only when the `discover` command
+loads the config (`load_config(..., for_discovery=True)`), so they never stop `ui` or `autorun`.
 
 Paths. Nothing here depends on the current directory. Run from a checkout (including an editable
 install), `DEFAULT_CONFIG_PATH` is the checkout's `config/default.toml` and `PROJECT_ROOT` is the
@@ -27,12 +27,13 @@ from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import MISSING, dataclass, field, fields
+from dataclasses import MISSING, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
 from latticelife.core.geometries import SHAPES, TRIANGLE_MODES, validate_dimensions
 from latticelife.core.lattice import MAX_TIE_BREAK_RADIUS, TIE_BREAKS, TieBreak
+from latticelife.core.surfaces import SURFACES, shape_can_make, surface_of, validate_surface
 from latticelife.experiments.criticality import (
     BURN_IN_FRAC,
     Band,
@@ -92,6 +93,22 @@ class GridConfig:
     height: int
     wrap: bool
     triangle_mode: str
+    # How the sheet of cells is joined up, one of `core.surfaces.SURFACES`. Optional: a config
+    # that does not name one gets what `wrap` says, a torus or a flat plane, as it always did.
+    # When a surface is named, `wrap` is not read.
+    surface: str | None = None
+
+    @property
+    def joined_as(self) -> str:
+        """The surface the grid is on, whichever of `surface` and `wrap` says so."""
+        return surface_of(self.wrap, self.surface)
+
+    def join_as(self, surface: str) -> GridConfig:
+        """This grid on `surface`. A torus and a flat plane are said with `wrap`, as they were
+        before the others existed."""
+        if surface in ("torus", "plane"):
+            return replace(self, wrap=surface == "torus", surface=None)
+        return replace(self, surface=surface)
 
 
 @dataclass(frozen=True)
@@ -259,12 +276,18 @@ def _type_ok(value: Any, annotation: str) -> bool:
         return type(value) is int
     if annotation == "float":
         return isinstance(value, int | float) and not isinstance(value, bool)
-    if annotation == "str":
+    if annotation in ("str", "str | None"):  # TOML has no null: a key that is there has a value
         return isinstance(value, str)
     return True
 
 
-_TYPE_NAMES = {"bool": "true or false", "int": "an integer", "float": "a number", "str": "a string"}
+_TYPE_NAMES = {
+    "bool": "true or false",
+    "int": "an integer",
+    "float": "a number",
+    "str": "a string",
+    "str | None": "a string",
+}
 
 
 def _build(cls: type, table: Any, name: str) -> Any:
@@ -400,10 +423,18 @@ def validate_config(config: Config) -> None:
         f"one of {', '.join(TRIANGLE_MODES)}",
         grid.triangle_mode,
     )
+    _check(
+        grid.surface is None or grid.surface in SURFACES,
+        "grid.surface",
+        f"one of {', '.join(SURFACES)}",
+        grid.surface,
+    )
     try:
-        validate_dimensions(grid.shape, grid.width, grid.height, grid.wrap, grid.triangle_mode)
+        validate_surface(grid.shape, grid.width, grid.height, grid.joined_as, grid.triangle_mode)
     except ValueError as exc:
-        raise ConfigError(f"grid.width/grid.height: {exc}") from None
+        some_size = shape_can_make(grid.shape, grid.joined_as)
+        key = "grid.width/grid.height" if some_size else "grid.surface"
+        raise ConfigError(f"{key}: {exc}") from None
 
     sim = config.simulation
     _check_range(sim.initial_alive_percentage, "simulation.initial_alive_percentage", 0, 1)

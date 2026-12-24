@@ -1,4 +1,4 @@
-"""Orbital camera for the 3D torus view, and the two view/projection matrices it needs.
+"""Orbital camera for the 3D view, and the two view/projection matrices it needs.
 
 The matrices are plain numpy (no `pyrr`: its 2019 release sets `ndarray.shape`, which NumPy 2.5
 deprecates). They use the column-vector convention, `clip = projection @ view @ point`;
@@ -7,9 +7,10 @@ same arguments each equals the transpose of the row-major matrix `pyrr.matrix44.
 / `create_perspective_projection` gave, i.e. the same uniform bytes.
 
 The camera orbits the origin with +z up: `azimuth` turns it around the torus axis and
-`elevation` lifts it above (or below) the torus plane. `handle_event` maps pygame input onto
-it: a left-button drag that starts on the torus rotates it (and stops the slow auto-rotation),
-and the wheel over the torus zooms.
+`elevation` lifts it above (or below) the torus plane; the other surfaces are drawn within the
+same distance of the origin (`shapes.REACH`). `handle_event` maps pygame input onto it: a
+left-button drag that starts on the view rotates it (and stops the slow auto-rotation), and the
+wheel over the view zooms.
 """
 
 from __future__ import annotations
