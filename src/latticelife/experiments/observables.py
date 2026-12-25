@@ -5,7 +5,7 @@ plainly when its number is only a bound, because only the simulator knows that: 
 repeated state within its cap does not have a long transient, it has a long transient *or* a long
 period, and a law about settling time judged on such a run would be judged on a guess.
 
-`median_transient`: per torus size (and density), the median settling time over seeds with a
+`median_transient`: per grid size (and density), the median settling time over seeds with a
 bootstrap 95% interval. A seed's settling time is its exact transient: the generation its final
 cycle begins (for a soup that dies on a rule without birth from nothing, the generation it
 died). Records of the same seed at different caps (`steps`) are merged, since a run is
@@ -28,7 +28,7 @@ treated as a bound. Each row carries the Kaplan-Meier median for people, None wh
 censoring leaves it unknown.
 
 `density_series`: mean density over time, averaged over single-species sessions with the same
-rule, lattice and torus, read from an `autorun` database (schema v2).
+rule, lattice, grid and surface, read from an `autorun` database.
 
 `damage_spread`: per size and density, the mean final fraction of damaged cells over seeds, with
 a bootstrap interval, and the share of runs that healed. `damage_curves`: every seed's whole
@@ -37,9 +37,13 @@ damage curve, as replicates for a law over time whose error bars come from resam
 `object_sizes`: from `soup` records, the population of every object found and how often each
 distinct object appeared, as samples for a distribution fit (power law, lognormal, ...).
 
+Surfaces are never pooled: a row is for one surface (`core.surfaces`), read from its records
+(`harness.record_surface`), where a record that names none is a torus's. Like a record, a row
+names its surface in `to_json()` only when it is not a torus. `soup` records are all a torus's.
+
 The bootstrap is seeded (`bootstrap_seed`), so the same records always give the same rows.
 Rows are frozen dataclasses with `to_json()`; `size` is the square root of the cell count, the
-side of a square torus with as many cells, so square and rectangular tori share one axis.
+side of a square grid with as many cells, so squares and rectangles share one axis.
 """
 
 from __future__ import annotations
@@ -53,9 +57,16 @@ from typing import Any
 
 import numpy as np
 
-from latticelife.core.geometries import max_degree
 from latticelife.core.rules import Rule, parse_counts
-from latticelife.experiments.harness import GridLabel, grid_dimensions, grid_sort_key, parse_grid
+from latticelife.experiments.harness import (
+    GridLabel,
+    as_record,
+    grid_dimensions,
+    grid_sort_key,
+    parse_grid,
+    record_surface,
+    recorded_rule,
+)
 
 CONFIDENCE = 0.95
 Z95 = 1.959963984540054  # standard normal quantile for a 95% two-sided interval
@@ -64,6 +75,13 @@ BOOTSTRAP_RESAMPLES = 2000
 
 def _as_dict(record: Any) -> dict:
     return record if isinstance(record, dict) else record.to_json()
+
+
+def _row_order(key: tuple) -> tuple:
+    """What rows are sorted by, from a setting's key: (rule, shape, triangle mode, grid, ...,
+    surface). One surface's rows stay together, in the order of their grids' sizes."""
+    rule, shape, triangle_mode, grid, *others, surface = key
+    return rule, shape, str(triangle_mode), surface, grid_sort_key(grid), others
 
 
 def _geometry(grid: GridLabel) -> dict:
@@ -162,9 +180,10 @@ class TransientRow:
     max_cap: int | None  # the largest no_repeat_before among unsettled seeds
     unsettled_seeds: list[int] = field(default_factory=list)
     settling_times: list[int] = field(default_factory=list)  # settled seeds' times, by seed
+    surface: str = "torus"
 
     def to_json(self) -> dict:
-        return asdict(self)
+        return as_record(asdict(self))
 
 
 def _bounded_median(known: list[int], unknown: int) -> tuple[float, float | None]:
@@ -187,8 +206,8 @@ def median_transient(
     bootstrap_seed: int = 0,
     resamples: int = BOOTSTRAP_RESAMPLES,
 ) -> list[TransientRow]:
-    """Per (rule, shape, triangle mode, torus, density): the median settling time over seeds,
-    with a bootstrap 95% interval, from census or sweep records (see the module docstring).
+    """Per (rule, shape, triangle mode, grid, density, surface): the median settling time over
+    seeds, with a bootstrap 95% interval, from census or sweep records (see the module docstring).
     Raises ValueError if two settled records of one seed disagree: the runs are deterministic,
     so that is a bug or a mixed-up file, never noise."""
     groups: dict[tuple, dict[int, dict]] = {}
@@ -200,6 +219,7 @@ def median_transient(
             data.get("triangle_mode"),
             parse_grid(data["grid"]),
             float(data["density"]),
+            record_surface(data),
         )
         seeds = groups.setdefault(key, {})
         seed = int(data["seed"])
@@ -217,8 +237,8 @@ def median_transient(
             state["cap"] = cap if state["cap"] is None else max(state["cap"], cap)
 
     rows = []
-    for key in sorted(groups, key=lambda k: (k[0], k[1], str(k[2]), grid_sort_key(k[3]), k[4])):
-        rule, shape, triangle_mode, grid, density = key
+    for key in sorted(groups, key=_row_order):
+        rule, shape, triangle_mode, grid, density, surface = key
         seeds = groups[key]
         known = {s: v["time"] for s, v in sorted(seeds.items()) if v["time"] is not None}
         open_seeds = sorted(s for s, v in seeds.items() if v["time"] is None)
@@ -251,6 +271,7 @@ def median_transient(
                 max_cap=max(caps) if caps else None,
                 unsettled_seeds=open_seeds,
                 settling_times=times,
+                surface=surface,
             )
         )
     return rows
@@ -311,9 +332,10 @@ class EventTimeRow:
     times: list[int] = field(default_factory=list)  # each one's exact time, or its bound
     is_censored: list[bool] = field(default_factory=list)  # True: the time exceeds `times`
     never_seeds: list[int] = field(default_factory=list)
+    surface: str = "torus"
 
     def to_json(self) -> dict:
-        return asdict(self)
+        return as_record(asdict(self))
 
 
 def kaplan_meier_median(
@@ -342,9 +364,9 @@ def kaplan_meier_median(
 
 
 def event_times(records: Iterable[dict], event: str = "first_repeat") -> list[EventTimeRow]:
-    """Per (rule, shape, triangle mode, torus, density): each seed's time to `event`, exact or a
-    bound (see the module docstring). Records of one seed at different caps merge: an exact
-    time from any of them wins (and they must agree), otherwise the largest bound."""
+    """Per (rule, shape, triangle mode, grid, density, surface): each seed's time to `event`,
+    exact or a bound (see the module docstring). Records of one seed at different caps merge: an
+    exact time from any of them wins (and they must agree), otherwise the largest bound."""
     if event not in EVENTS:
         raise ValueError(f"event must be one of {', '.join(EVENTS)} (got {event!r})")
     groups: dict[tuple, dict[int, dict]] = {}
@@ -356,6 +378,7 @@ def event_times(records: Iterable[dict], event: str = "first_repeat") -> list[Ev
             data.get("triangle_mode"),
             parse_grid(data["grid"]),
             float(data["density"]),
+            record_surface(data),
         )
         seed = int(data["seed"])
         state = groups.setdefault(key, {}).setdefault(
@@ -378,8 +401,8 @@ def event_times(records: Iterable[dict], event: str = "first_repeat") -> list[Ev
         state["kind"], state["time"] = kind, value
 
     rows = []
-    for key in sorted(groups, key=lambda k: (k[0], k[1], str(k[2]), grid_sort_key(k[3]), k[4])):
-        rule, shape, triangle_mode, grid, density = key
+    for key in sorted(groups, key=_row_order):
+        rule, shape, triangle_mode, grid, density, surface = key
         seeds = groups[key]
         seed_list, times, flags, never_seeds = [], [], [], []
         for seed, state in sorted(seeds.items()):
@@ -413,6 +436,7 @@ def event_times(records: Iterable[dict], event: str = "first_repeat") -> list[Ev
                 times=times,
                 is_censored=flags,
                 never_seeds=never_seeds,
+                surface=surface,
             )
         )
     return rows
@@ -438,15 +462,16 @@ class SurvivalRow:
     p: float  # share of soups alive at generation steps - 1
     low: float  # Wilson 95% interval
     high: float
+    surface: str = "torus"
 
     def to_json(self) -> dict:
-        return asdict(self)
+        return as_record(asdict(self))
 
 
 def survival(records: Iterable[dict]) -> list[SurvivalRow]:
-    """Per (rule, shape, triangle mode, torus, density, steps): the share of sweep runs alive at
-    generation `steps - 1`, with a Wilson 95% interval. A seed recorded twice counts once (and
-    must agree)."""
+    """Per (rule, shape, triangle mode, grid, density, steps, surface): the share of sweep runs
+    alive at generation `steps - 1`, with a Wilson 95% interval. A seed recorded twice counts once
+    (and must agree)."""
     groups: dict[tuple, dict[int, bool]] = {}
     for record in records:
         data = _as_dict(record)
@@ -457,6 +482,7 @@ def survival(records: Iterable[dict]) -> list[SurvivalRow]:
             parse_grid(data["grid"]),
             float(data["density"]),
             int(data["steps"]),
+            record_surface(data),
         )
         seeds = groups.setdefault(key, {})
         seed, alive = int(data["seed"]), bool(data["survived"])
@@ -464,10 +490,8 @@ def survival(records: Iterable[dict]) -> list[SurvivalRow]:
             raise ValueError(f"seed {seed} of {key} both survived and died; runs must agree")
         seeds[seed] = alive
     rows = []
-    for key in sorted(
-        groups, key=lambda k: (k[0], k[1], str(k[2]), grid_sort_key(k[3]), k[5], k[4])
-    ):
-        rule, shape, triangle_mode, grid, density, steps = key
+    for key in sorted(groups, key=lambda k: (*_row_order(k)[:5], k[5], k[4])):
+        rule, shape, triangle_mode, grid, density, steps, surface = key
         outcomes = groups[key]
         runs, alive = len(outcomes), sum(outcomes.values())
         low, high = wilson_interval(alive, runs)
@@ -485,6 +509,7 @@ def survival(records: Iterable[dict]) -> list[SurvivalRow]:
                 p=alive / runs,
                 low=low,
                 high=high,
+                surface=surface,
             )
         )
     return rows
@@ -506,9 +531,10 @@ class DensityRow:
     sessions: int
     initial_density_min: float  # the sessions' seeded densities span this range
     initial_density_max: float
+    surface: str = "torus"
 
     def to_json(self) -> dict:
-        return asdict(self)
+        return as_record(asdict(self))
 
 
 def density_series(
@@ -519,23 +545,29 @@ def density_series(
     max_generation: int | None = None,
 ) -> list[DensityRow]:
     """Mean density per generation over the single-species sessions of an `autorun` database,
-    grouped by rule, shape, triangle mode and torus (optionally only those matching `rule`,
-    `shape` and `grid`). Multi-species sessions are left out: their births are random. So are
-    sessions on a surface other than a torus or a flat plane, which a row has no field to tell
-    apart (their `wrap` is NULL). The database is opened read-only."""
+    grouped by rule, shape, triangle mode, grid and surface (optionally only those matching `rule`,
+    `shape` and `grid`). Multi-species sessions are left out: their births are random. A database
+    from before the surface was recorded (schema v2 or v3) holds tori and flat planes, which its
+    `wrap` tells apart. The database is opened read-only."""
     uri = f"file:{Path(db_path)}?mode=ro"
     conn = sqlite3.connect(uri, uri=True)
     try:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(session_metadata)")}
+        surface_column = (
+            "s.surface"
+            if "surface" in columns
+            else "CASE s.wrap WHEN 1 THEN 'torus' WHEN 0 THEN 'plane' END"
+        )
         sessions = conn.execute(
-            """SELECT s.session_id, s.shape, s.triangle_mode, s.grid_width, s.grid_height,
-                      s.initial_alive_percentage, l.birth, l.survive
+            f"""SELECT s.session_id, s.shape, s.triangle_mode, s.grid_width, s.grid_height,
+                      s.initial_alive_percentage, l.birth, l.survive, {surface_column}
                FROM session_metadata s JOIN lifeform_meta l ON l.session_id = s.session_id
-               WHERE s.n_lifeforms = 1 AND s.wrap IS NOT NULL"""
+               WHERE s.n_lifeforms = 1"""
         ).fetchall()
         want_dims = grid_dimensions(grid) if grid is not None else None
         want_rule = Rule.from_bs_string(rule) if rule is not None else None
         groups: dict[tuple, list[tuple[str, float]]] = {}
-        for sid, sh, tm, w, h, rho0, birth, survive in sessions:
+        for sid, sh, tm, w, h, rho0, birth, survive, surface in sessions:
             if shape is not None and sh != shape:
                 continue
             if want_dims is not None and (w, h) != want_dims:
@@ -546,12 +578,13 @@ def density_series(
                 want_rule.survive,
             ):
                 continue
-            text = parsed.to_bs_string(max_degree(sh, tm or "edge+vertex"))
+            text = recorded_rule(parsed, sh, tm or "edge+vertex", surface)
             mode = tm if sh == "triangle" else None
-            groups.setdefault((text, sh, mode, w, h), []).append((sid, float(rho0)))
+            groups.setdefault((text, sh, mode, w, h, surface), []).append((sid, float(rho0)))
 
         rows: list[DensityRow] = []
-        for (text, sh, mode, w, h), members in sorted(groups.items(), key=lambda g: str(g[0])):
+        for key, members in sorted(groups.items(), key=lambda g: str(g[0])):
+            text, sh, mode, w, h, surface = key
             cells = w * h
             series: dict[int, list[float]] = {}
             for sid, _ in members:
@@ -581,6 +614,7 @@ def density_series(
                         sessions=len(values),
                         initial_density_min=min(seeded),
                         initial_density_max=max(seeded),
+                        surface=surface,
                     )
                 )
         return rows
@@ -610,16 +644,17 @@ class DamageRow:
     mean_final: float  # mean fraction of cells differing at the last generation
     low: float  # bootstrap 95% interval of that mean
     high: float
+    surface: str = "torus"
 
     def to_json(self) -> dict:
-        return asdict(self)
+        return as_record(asdict(self))
 
 
 def damage_spread(
     records: Iterable[dict], bootstrap_seed: int = 0, resamples: int = BOOTSTRAP_RESAMPLES
 ) -> list[DamageRow]:
-    """Per (rule, shape, triangle mode, torus, density, steps, flips, warmup): the mean final
-    damage over seeds with a bootstrap 95% interval, and how many runs healed."""
+    """Per (rule, shape, triangle mode, grid, density, steps, flips, warmup, surface): the mean
+    final damage over seeds with a bootstrap 95% interval, and how many runs healed."""
     groups: dict[tuple, dict[int, dict]] = {}
     for record in records:
         data = _as_dict(record)
@@ -632,11 +667,12 @@ def damage_spread(
             int(data["steps"]),
             int(data["flips"]),
             int(data["warmup"]),
+            record_surface(data),
         )
         groups.setdefault(key, {})[int(data["seed"])] = data
     rows = []
-    for key in sorted(groups, key=lambda k: (k[0], k[1], str(k[2]), grid_sort_key(k[3]), k[4:])):
-        rule, shape, triangle_mode, grid, density, steps, flips, warmup = key
+    for key in sorted(groups, key=_row_order):
+        rule, shape, triangle_mode, grid, density, steps, flips, warmup, surface = key
         runs = list(groups[key].values())
         finals = [float(r["final"]) for r in runs]
         low, high = bootstrap_interval(finals, np.mean, seed=bootstrap_seed, resamples=resamples)
@@ -656,6 +692,7 @@ def damage_spread(
                 mean_final=float(np.mean(finals)),
                 low=low,
                 high=high,
+                surface=surface,
             )
         )
     return rows
@@ -677,16 +714,17 @@ class CurveRow:
     warmup: int
     seeds: list[int] = field(default_factory=list)
     curves: list[list[float]] = field(default_factory=list)  # per seed: damaged share by generation
+    surface: str = "torus"
 
     def to_json(self) -> dict:
-        return asdict(self)
+        return as_record(asdict(self))
 
 
 def damage_curves(records: Iterable[dict]) -> list[CurveRow]:
-    """Per (rule, shape, triangle mode, torus, density, steps, flips, warmup): every seed's whole
-    damage curve, the share of cells in which the twins differ at generations 0..steps-1. These
-    are replicates: points along one curve are correlated, so a law fitted to their mean takes
-    its error bars from resampling whole curves, not from the scatter about the mean."""
+    """Per (rule, shape, triangle mode, grid, density, steps, flips, warmup, surface): every seed's
+    whole damage curve, the share of cells in which the twins differ at generations 0..steps-1.
+    These are replicates: points along one curve are correlated, so a law fitted to their mean
+    takes its error bars from resampling whole curves, not from the scatter about the mean."""
     groups: dict[tuple, dict[int, list[float]]] = {}
     for record in records:
         data = _as_dict(record)
@@ -699,6 +737,7 @@ def damage_curves(records: Iterable[dict]) -> list[CurveRow]:
             int(data["steps"]),
             int(data["flips"]),
             int(data["warmup"]),
+            record_surface(data),
         )
         curve = [d / int(data["cells"]) for d in data["differing"]]
         seeds = groups.setdefault(key, {})
@@ -707,8 +746,8 @@ def damage_curves(records: Iterable[dict]) -> list[CurveRow]:
             raise ValueError(f"seed {seed} of {key} has two different curves; runs must agree")
         seeds[seed] = curve
     rows = []
-    for key in sorted(groups, key=lambda k: (k[0], k[1], str(k[2]), grid_sort_key(k[3]), k[4:])):
-        rule, shape, triangle_mode, grid, density, steps, flips, warmup = key
+    for key in sorted(groups, key=_row_order):
+        rule, shape, triangle_mode, grid, density, steps, flips, warmup, surface = key
         seeds = groups[key]
         rows.append(
             CurveRow(
@@ -723,6 +762,7 @@ def damage_curves(records: Iterable[dict]) -> list[CurveRow]:
                 warmup=warmup,
                 seeds=sorted(seeds),
                 curves=[seeds[s] for s in sorted(seeds)],
+                surface=surface,
             )
         )
     return rows

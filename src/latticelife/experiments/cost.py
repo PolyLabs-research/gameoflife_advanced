@@ -2,7 +2,7 @@
 its generations times its cells (`LatticeGrid.step` is vectorised over cells, so its time grows
 with the cell count), and a run stops early when its fate is settled, so a task's cap gives an
 upper bound. `measure_seconds_per_step` times a few generations of a real session to turn that
-into seconds on this machine; measured once per (shape, torus) it prices every task there.
+into seconds on this machine; measured once per (shape, grid, surface) it prices every task there.
 
 For reference, the settling-time prototype (2026-10-16) measured 283, 391 and 731 µs per step on
 16, 32 and 64 hexagon tori: the cost per step is not proportional to the cells on small tori,
@@ -63,14 +63,16 @@ def measure_seconds_per_step(
     density: float = 0.5,
     steps: int = 50,
     seed: int = 1,
+    surface: str = "torus",
 ) -> float:
-    """Wall-clock seconds per generation of `rule` on this torus, the median over `steps`
-    generations of a fresh soup (the median shrugs off a slow first step)."""
+    """Wall-clock seconds per generation of `rule` on this grid, the median over `steps`
+    generations of a fresh soup (the median shrugs off a slow first step). A surface whose cells
+    can have more neighbours than a torus's costs more per cell."""
     if steps < 1:
         raise ValueError(f"steps must be at least 1 (got {steps})")
     if isinstance(rule, str):
         rule = Rule.from_bs_string(rule)
-    session = single_species_session(config, rule, shape, grid, density, seed)
+    session = single_species_session(config, rule, shape, grid, density, seed, surface)
     timings = []
     for _ in range(steps):
         start = time.perf_counter()

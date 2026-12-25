@@ -114,7 +114,8 @@ uv run python -m latticelife.cli observe transient out/sweep-hexagon-B2S34.jsonl
 
 `census`, `sweep`, `soup` and `damage` are the mathematics experiments: exact periods, phase
 diagrams, object catalogues and damage spreading per lattice, on square or rectangular tori
-(`--grid 24x26`), written as JSONL and resumable. `observe` turns their records into numbers with
+(`--grid 24x26`), written as JSONL and resumable. `census`, `sweep` and `damage` also run on the
+other surfaces (`--surface klein`). `observe` turns their records into numbers with
 intervals and says when a number is only a bound. It reports settling time, survival, damage,
 the time to a first repeat or to extinction (exact or a bound), every seed's damage curve, and
 object sizes. See `docs/experiments.md`; the interface other projects use is kept stable and

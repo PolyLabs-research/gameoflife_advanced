@@ -7,8 +7,9 @@ These names, their parameters, and the fields of the records and rows they retur
 stable; `tests/experiments/test_stable_api.py` pins them, and any change to them gets a note
 here, under the version that makes it.
 
-- `experiments.harness`: `single_species_session`, `torus_config`, `parse_grid`,
-  `grid_dimensions`, `grid_sort_key`, `read_jsonl`, `append_jsonl`, `resume_keys`, `map_tasks`
+- `experiments.harness`: `single_species_session`, `torus_config`, `check_sizes`, `parse_grid`,
+  `grid_dimensions`, `grid_sort_key`, `record_surface`, `read_jsonl`, `append_jsonl`,
+  `resume_keys`, `map_tasks`
 - `experiments.sweeps`: `SweepTask`, `SweepRecord`, `sweep_point`, `sweep_session`,
   `run_sweep`, `survival_table`, `critical_densities`, `RECORD_KEY`
 - `experiments.census`: `CensusTask`, `RuleRecord`, `classify_rule`, `classify_session`,
@@ -35,6 +36,34 @@ documented default (see `observables.no_repeat_before`).
 
 ## Unreleased
 
+- **The experiments run on any surface.** `surface`, default `"torus"`, is the new last parameter
+  of `single_species_session`, `torus_config`, `run_sweep`, `run_damage`, `run_local`,
+  `run_census`, `count_series` and `measure_seconds_per_step`, and the new last field of
+  `SweepTask`, `DamageTask`, `LocalTask` and `CensusTask`; `census`, `sweep` and `damage` take
+  `--surface`. `soup`, `discover`, `experiments.coarse` and `experiments.competition` stay on a
+  torus. Every size is checked before the first run (`check_sizes`), so one the surface cannot take
+  is one clear line.
+- **One more surface, for experiments: `closed-hyperbolic`** (`core.closed_hyperbolic`,
+  `core.surfaces.EXPERIMENT_SURFACES`): the hyperbolic plane's tilings wrapped up so that there is
+  no edge. `closed_sizes` lists the numbers of cells for which one is known here, and
+  `plane_like_steps` says how many steps out it is a copy of the plane. `census`, `sweep`, `damage`
+  and the functions above take it, but for `run_local`, whose blocks need a sheet and which refuses
+  `hyperbolic` too. The app, `autorun` and a config's `grid.surface` do not take it.
+- **Records and rows say their surface, unless it is a torus.** `SweepRecord`, `DamageRecord`,
+  `LocalRecord` and `RuleRecord`, and the rows `TransientRow`, `EventTimeRow`, `SurvivalRow`,
+  `DensityRow`, `DamageRow` and `CurveRow`, have a new last field `surface`, default `"torus"`,
+  which `to_json()` leaves out for a torus. A torus's line is byte for byte what it was. A record
+  without the field is a torus's (`record_surface`). `surface` is the new last entry of these four
+  records' `RECORD_KEY`s, and `resume_keys` reads its default from records that lack it.
+- **Surfaces are never pooled.** Every observable but `object_sizes`, whose records are all a
+  torus's, groups by surface; `sweeps.survival_table` and `damage.summarise`, whose keys are grid
+  sizes alone, raise ValueError for a mixture.
+  `density_series` used to average tori and flat planes of one size together and to leave the other
+  surfaces out: each surface now has its own rows.
+- `count_series` has a column for every count up to the most neighbours any cell has, which at a
+  curved corner can be more than the lattice's own. Its fourth identity is stated for surfaces
+  whose cells do not all have the same number of neighbours.
+- `parse_grid` says "not a grid size" where it said "not a torus size".
 - **Surfaces** (`core.surfaces`, `core.hyperbolic`; `grid.surface`; `ui --surface`, `autorun
   --surface`; the app's Surface list, where the Wrap button was). The sheet of cells can be joined
   into a cylinder, a Möbius strip, a Klein bottle, a sphere, a projective plane or a double torus
@@ -52,10 +81,9 @@ documented default (see `observables.no_repeat_before`).
 - **Recorder schema v4.** A new database records each session's surface
   (`session_metadata.surface`); `wrap` is NULL on a surface that is neither a torus nor a flat
   plane. A schema v2 or v3 database is not converted: it takes tori and planes as before and
-  refuses a session on any other surface. `observables.density_series` leaves those sessions out,
-  since its rows have no field to tell them apart.
-- The experiments are unchanged: `torus_config` and discovery run on a torus whatever the config's
-  surface is.
+  refuses a session on any other surface.
+- The config's surface is for the app and `autorun`: the experiments go by their own argument, and
+  discovery runs on a torus.
 - **Several species without the app** (`experiments.competition`): the first experiment that
   runs more than one species. `species_start` seeds a wrapped grid with a chosen density and
   chosen shares (every cell independently); `competition_point` runs it under a named

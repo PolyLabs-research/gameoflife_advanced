@@ -1,7 +1,7 @@
 """Density sweeps: for one rule on one lattice, the probability that a random soup at initial
-density rho0 is still alive after `steps` generations, over a grid of densities, torus sizes
+density rho0 is still alive after `steps` generations, over a grid of densities, grid sizes
 and seeds — the raw material for a phase diagram, its critical densities, and finite-size
-scaling of those thresholds.
+scaling of those thresholds. The grid is a torus, or another surface when one is named.
 
 Each run is a single species with exact cycle detection, so it stops early as soon as its
 outcome is settled: when the grid is empty and the empty grid is absorbing (0 not in B), or when
@@ -29,21 +29,33 @@ from dataclasses import asdict, dataclass
 import numpy as np
 
 from latticelife.config import Config
-from latticelife.core.geometries import max_degree
 from latticelife.core.rules import Rule
 from latticelife.experiments.harness import (
     GridLabel,
     append_jsonl,
+    as_record,
+    check_sizes,
     grid_sort_key,
     map_tasks,
+    on_one_surface,
     parse_grid,
+    recorded_rule,
     resume_keys,
     single_species_session,
 )
 from latticelife.experiments.periodicity import CycleDetector
 from latticelife.session.session import SimulationSession
 
-RECORD_KEY: tuple[str, ...] = ("rule", "shape", "triangle_mode", "grid", "density", "seed", "steps")
+RECORD_KEY: tuple[str, ...] = (
+    "rule",
+    "shape",
+    "triangle_mode",
+    "grid",
+    "density",
+    "seed",
+    "steps",
+    "surface",
+)
 
 
 @dataclass(frozen=True)
@@ -64,9 +76,10 @@ class SweepRecord:
     # Only for a run whose fate was not settled (no repeat, not absorbed into the empty grid):
     # no state among generations 0..no_repeat_before repeated, so transient + period exceeds it.
     no_repeat_before: int | None = None
+    surface: str = "torus"
 
     def to_json(self) -> dict:
-        return asdict(self)
+        return as_record(asdict(self))
 
 
 @dataclass(frozen=True)
@@ -78,6 +91,7 @@ class SweepTask:
     density: float
     seed: int
     steps: int
+    surface: str = "torus"
 
 
 def sweep_session(session: SimulationSession, steps: int) -> dict:
@@ -128,18 +142,18 @@ def sweep_session(session: SimulationSession, steps: int) -> dict:
 def sweep_point(task: SweepTask) -> SweepRecord:
     rule = Rule.from_bs_string(task.rule)
     triangle_mode = task.config.grid.triangle_mode
-    n = max_degree(task.shape, triangle_mode)
     session = single_species_session(
-        task.config, rule, task.shape, task.grid, task.density, task.seed
+        task.config, rule, task.shape, task.grid, task.density, task.seed, task.surface
     )
     return SweepRecord(
-        rule=rule.to_bs_string(n),
+        rule=recorded_rule(rule, task.shape, triangle_mode, task.surface),
         shape=task.shape,
         triangle_mode=triangle_mode if task.shape == "triangle" else None,
         grid=parse_grid(task.grid),
         density=task.density,
         seed=task.seed,
         steps=task.steps,
+        surface=task.surface,
         **sweep_session(session, task.steps),
     )
 
@@ -154,19 +168,21 @@ def run_sweep(
     steps: int,
     out_path: str,
     workers: int = 1,
+    surface: str = "torus",
 ) -> Iterator[SweepRecord]:
     """Every (grid, density, seed) not already recorded in `out_path`, appended to it as it
-    finishes and yielded. `grids` are torus sizes: `32`, or `"24x26"` for a rectangle."""
-    n = max_degree(shape, config.grid.triangle_mode)
-    rule_text = rule.to_bs_string(n)
+    finishes and yielded. `grids` are sizes: `32`, or `"24x26"` for a rectangle."""
+    grids = [parse_grid(grid) for grid in grids]
+    check_sizes(shape, grids, config.grid.triangle_mode, surface)
+    rule_text = recorded_rule(rule, shape, config.grid.triangle_mode, surface)
     triangle_mode = config.grid.triangle_mode if shape == "triangle" else None
     done = resume_keys(out_path, RECORD_KEY)
     tasks = [
-        SweepTask(config, rule_text, shape, grid, float(density), seed, steps)
-        for grid in (parse_grid(g) for g in grids)
+        SweepTask(config, rule_text, shape, grid, float(density), seed, steps, surface)
+        for grid in grids
         for density in densities
         for seed in seeds
-        if (rule_text, shape, triangle_mode, grid, float(density), seed, steps) not in done
+        if (rule_text, shape, triangle_mode, grid, float(density), seed, steps, surface) not in done
     ]
     for record in map_tasks(sweep_point, tasks, workers):
         append_jsonl(out_path, record.to_json())
@@ -176,10 +192,10 @@ def run_sweep(
 def survival_table(
     records: Iterable[SweepRecord | dict],
 ) -> dict[GridLabel, list[tuple[float, float, int]]]:
-    """Per torus size (by cell count), `(density, P(survive), runs)` sorted by density."""
+    """Per grid size (by cell count), `(density, P(survive), runs)` sorted by density, for the
+    records of one surface (ValueError for a mixture: the table has no place to say which)."""
     counts: dict[tuple[GridLabel, float], list[int]] = {}
-    for record in records:
-        data = record if isinstance(record, dict) else record.to_json()
+    for data in on_one_surface(r if isinstance(r, dict) else r.to_json() for r in records):
         cell = counts.setdefault((parse_grid(data["grid"]), float(data["density"])), [0, 0])
         cell[0] += int(bool(data["survived"]))
         cell[1] += 1

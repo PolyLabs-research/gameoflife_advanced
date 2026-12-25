@@ -26,6 +26,15 @@ The sphere has four corners where half the usual number meet, the projective pla
 double torus two where twice the usual number do; Gauss and Bonnet's theorem says there must be
 some. On the hyperbolic plane every corner is one of them.
 
+One more is for experiments only (`EXPERIMENT_SURFACES`; the app does not offer it, having no way to
+draw it):
+
+    closed-hyperbolic  the hyperbolic plane wrapped up so that it has no edge, with many holes
+                       (`core.closed_hyperbolic`)
+
+Most cells of a hyperbolic patch are at its edge or near it, so to measure what the curvature does
+and not what the edge does takes this one. For both, `width` x `height` is only the number of cells.
+
 Counting. `topology` counts the surface's corners, sides and cells after the joining, its edges,
 and whether it has one side. For a surface in one piece those numbers settle which surface it is
 (the classification of surfaces), so they are how the tests check that each one is what its name
@@ -41,7 +50,8 @@ Sizes. A size is refused when the joined sides would not meet cell to cell, when
 through a side instead of between two (a unit cannot be folded), or when the sheet is so small
 that two cells meet in two separate places. Hexagons cannot make the sphere or the projective
 plane this way: the only points a sheet of them can fold about are the middles of its cells and
-of its sides.
+of its sides. A closed hyperbolic surface exists only for certain numbers of cells
+(`closed_hyperbolic.closed_sizes`).
 
 `plane` and `torus` are built by `core.geometries.build_adjacency`, exactly as before this module
 existed. The coordinates here are whole numbers: a corner of a square cell is (column, row); for
@@ -56,7 +66,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from latticelife.core import hyperbolic
+from latticelife.core import closed_hyperbolic, hyperbolic
 from latticelife.core.geometries import build_adjacency, max_degree, validate_dimensions
 
 SURFACES: tuple[str, ...] = (
@@ -70,6 +80,10 @@ SURFACES: tuple[str, ...] = (
     "double-torus",
     "hyperbolic",
 )
+# Surfaces everything here takes too, but that the app, the configs and `autorun` do not offer.
+EXPERIMENT_SURFACES: tuple[str, ...] = ("closed-hyperbolic",)
+# The surfaces that are no sheet: one cell more than on the flat lattice meets at every corner.
+_HYPERBOLIC = ("hyperbolic", "closed-hyperbolic")
 
 # How many cells meet at a corner of the flat lattice, and how many sides a cell has.
 CELLS_ROUND_A_CORNER = {"square": 4, "hexagon": 3, "triangle": 6}
@@ -186,8 +200,8 @@ class Gluing:
     # The sides that are not joined to the cell beside them on the sheet, as cell * sides + side,
     # in increasing order: joined to somewhere else on the sheet, or to nothing.
     seams: np.ndarray
-    # Which line of the sheet each of them lies on (LEFT, RIGHT, ...). Empty for the hyperbolic
-    # patch, which has no sheet.
+    # Which line of the sheet each of them lies on (LEFT, RIGHT, ...). Empty for the two
+    # hyperbolic surfaces, which have no sheet.
     seam_lines: np.ndarray
 
     @property
@@ -636,10 +650,12 @@ def validate_surface(
     `core.geometries.validate_dimensions`, which has the say on the plane and the torus, a size
     is refused and never rounded."""
     shape = shape.lower()
-    if surface not in SURFACES:
+    if surface not in SURFACES + EXPERIMENT_SURFACES:
         raise ValueError(f"Unsupported surface: {surface}")
-    if surface in ("plane", "torus", "hyperbolic"):
+    if surface in ("plane", "torus", *_HYPERBOLIC):
         validate_dimensions(shape, width, height, surface == "torus", triangle_mode)
+        if surface == "closed-hyperbolic":
+            closed_hyperbolic.validate_size(shape, width * height, triangle_mode)
         return
     max_degree(shape, triangle_mode)  # unknown shape / triangle mode -> ValueError
     called = _CALLED[surface]
@@ -667,18 +683,21 @@ def validate_surface(
 def join(shape: str, width: int, height: int, surface: str) -> Gluing:
     """How the sides of `width` x `height` cells of `shape` are joined on `surface`. Raises
     ValueError for a size whose sides do not meet. (`validate_surface` refuses more: sheets that
-    join but are too small, and those with a fold through a side.) The hyperbolic patch is as
-    many cells as the sheet would have, the nearest to the middle one."""
-    if surface != "hyperbolic":
+    join but are too small, and those with a fold through a side.) The two hyperbolic surfaces
+    have as many cells as the sheet would: the patch those nearest to the middle one."""
+    if surface == "hyperbolic":
+        tiling = hyperbolic.grow(shape, width * height)
+    elif surface == "closed-hyperbolic":
+        tiling = closed_hyperbolic.closed_tiling(shape, width * height)
+    else:
         return _join_sheet(surface, shape, width, height)
-    patch = hyperbolic.grow(shape, width * height)
     return _read_only(
         Gluing(
             shape,
-            patch.across,
-            patch.back,
-            np.zeros(patch.across.shape, dtype=bool),
-            np.flatnonzero(patch.across < 0),
+            tiling.across,
+            tiling.back,
+            np.zeros(tiling.across.shape, dtype=bool),
+            np.flatnonzero(tiling.across < 0),
             np.zeros(0, dtype=np.int64),
         )
     )
@@ -714,9 +733,9 @@ def _joined_adjacency(
 def neighbour_count(shape: str, triangle_mode: str = "edge+vertex", surface: str = "torus") -> int:
     """How many neighbours an ordinary cell has on `surface`, away from any edge or curved corner:
     the largest count a rule there can sensibly name. It is the flat lattice's number on every
-    surface but the hyperbolic plane, where one cell more meets at every corner."""
+    surface but the two hyperbolic ones, where one cell more meets at every corner."""
     flat = max_degree(shape, triangle_mode)
-    if surface != "hyperbolic" or not touches_at_corners(shape, triangle_mode):
+    if surface not in _HYPERBOLIC or not touches_at_corners(shape, triangle_mode):
         return flat
     sides, around = hyperbolic.TILINGS[shape]
     return sides * (around - 2)  # one at each side, and around - 3 more at each corner

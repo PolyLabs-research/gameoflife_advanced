@@ -1,11 +1,11 @@
 """Rule census: the terminal behaviour of a set of rules on one lattice, one record per
-(rule, torus size, seed). The hexagon lattice has 2^14 = 16,384 outer-totalistic rules and the
+(rule, grid size, seed). The hexagon lattice has 2^14 = 16,384 outer-totalistic rules and the
 edge-triangle lattice 2^8 = 256, so both rule spaces can be run in full (`enumerate_rules`);
 square (2^18) and edge+vertex triangle (2^26) spaces are sampled or listed by hand.
 
-Each run seeds a torus at a density and steps it with exact cycle detection
-(`experiments.runner.run_timeseries(detect_cycles=True)`), so the outcome is a fact about the
-finite system, not a guess from the density trace:
+Each run seeds a torus, or another surface when one is named, at a density and steps it with exact
+cycle detection (`experiments.runner.run_timeseries(detect_cycles=True)`), so the outcome is a
+fact about the finite system, not a guess from the density trace:
 
 - `extinct`: the grid is empty at the end;
 - `fixed`: a state repeated after one step (a still configuration);
@@ -23,6 +23,13 @@ only the degree and so measures, by its disagreement with the run, how much the 
 arrangement of cells matters for that rule. The complement rule (`Rule.complement`) is recorded
 as `dual`: it behaves as this rule does on the complemented grid, so a census of one rule per dual
 pair (`enumerate_rules(up_to_duality=True)`) covers the whole space.
+
+Lambda, the mean-field map and the dual take every cell to have an ordinary cell's number of
+neighbours (`core.surfaces.neighbour_count`). Every cell has it where the surface has no edge and
+all its corners are alike, as on the torus and the Klein bottle, and on any surface without an edge
+when neighbours meet at sides only (hexagons and edge triangles). Elsewhere some cells have fewer
+or more, a rule and its dual do not mirror each other there, and one rule per dual pair does not
+cover the space.
 """
 
 from __future__ import annotations
@@ -34,13 +41,16 @@ from dataclasses import asdict, dataclass
 from numpy.polynomial import Polynomial
 
 from latticelife.config import Config
-from latticelife.core.geometries import max_degree
 from latticelife.core.rules import Rule
+from latticelife.core.surfaces import neighbour_count
 from latticelife.experiments.harness import (
     GridLabel,
     append_jsonl,
+    as_record,
+    check_sizes,
     map_tasks,
     parse_grid,
+    recorded_rule,
     resume_keys,
     single_species_session,
 )
@@ -51,7 +61,16 @@ from latticelife.session.session import SimulationSession
 OUTCOMES: tuple[str, ...] = ("extinct", "fixed", "periodic", "unsettled")
 
 # The fields that identify one census task; a record with all of them equal is that task done.
-RECORD_KEY: tuple[str, ...] = ("rule", "shape", "triangle_mode", "grid", "steps", "seed", "density")
+RECORD_KEY: tuple[str, ...] = (
+    "rule",
+    "shape",
+    "triangle_mode",
+    "grid",
+    "steps",
+    "seed",
+    "density",
+    "surface",
+)
 
 
 def rule_space_size(n: int) -> int:
@@ -162,9 +181,10 @@ class RuleRecord:
     dual: str
     # Only when no state repeated: none among generations 0..no_repeat_before did.
     no_repeat_before: int | None = None
+    surface: str = "torus"
 
     def to_json(self) -> dict:
-        return asdict(self)
+        return as_record(asdict(self))
 
 
 @dataclass(frozen=True)
@@ -177,6 +197,7 @@ class CensusTask:
     seed: int
     density: float
     tail: int
+    surface: str = "torus"
 
 
 def classify_session(session: SimulationSession, steps: int, tail: int = 50) -> dict:
@@ -227,18 +248,18 @@ def classify_session(session: SimulationSession, steps: int, tail: int = 50) -> 
 
 
 def classify_rule(task: CensusTask) -> RuleRecord:
-    """One census record: `task.rule` on a `task.grid` torus of `task.shape`, seeded at
-    `task.density` from `task.seed`."""
+    """One census record: `task.rule` on a `task.grid` grid of `task.shape` joined into
+    `task.surface`, seeded at `task.density` from `task.seed`."""
     rule = Rule.from_bs_string(task.rule)
     triangle_mode = task.config.grid.triangle_mode
-    n = max_degree(task.shape, triangle_mode)
+    n = neighbour_count(task.shape, triangle_mode, task.surface)
     session = single_species_session(
-        task.config, rule, task.shape, task.grid, task.density, task.seed
+        task.config, rule, task.shape, task.grid, task.density, task.seed, task.surface
     )
     measured = classify_session(session, task.steps, task.tail)
     _, stable = mean_field_fixed_points(rule, n)
     return RuleRecord(
-        rule=rule.to_bs_string(n),
+        rule=recorded_rule(rule, task.shape, triangle_mode, task.surface),
         shape=task.shape,
         triangle_mode=triangle_mode if task.shape == "triangle" else None,
         grid=parse_grid(task.grid),
@@ -248,6 +269,7 @@ def classify_rule(task: CensusTask) -> RuleRecord:
         langton_lambda=langton_lambda(rule, n),
         mean_field=stable,
         dual=rule.complement(n).to_bs_string(n),
+        surface=task.surface,
         **measured,
     )
 
@@ -261,12 +283,14 @@ def census_tasks(
     steps: int,
     density: float,
     tail: int,
+    surface: str = "torus",
 ) -> list[CensusTask]:
-    n = max_degree(shape, config.grid.triangle_mode)
+    names = [recorded_rule(rule, shape, config.grid.triangle_mode, surface) for rule in rules]
     labels = [parse_grid(grid) for grid in grids]
+    check_sizes(shape, labels, config.grid.triangle_mode, surface)
     return [
-        CensusTask(config, rule.to_bs_string(n), shape, grid, steps, seed, density, tail)
-        for rule in rules
+        CensusTask(config, rule, shape, grid, steps, seed, density, tail, surface)
+        for rule in names
         for grid in labels
         for seed in seeds
     ]
@@ -283,17 +307,19 @@ def run_census(
     out_path: str,
     workers: int = 1,
     tail: int = 50,
+    surface: str = "torus",
 ) -> Iterator[RuleRecord]:
     """Classify every (rule, grid, seed) not already recorded in `out_path`, appending each
     record to it as it finishes and yielding it. Stopping at any point keeps what finished; a
     later run continues from there."""
-    tasks = census_tasks(config, shape, rules, grids, seeds, steps, density, tail)
+    tasks = census_tasks(config, shape, rules, grids, seeds, steps, density, tail, surface)
     done = resume_keys(out_path, RECORD_KEY)
     triangle_mode = config.grid.triangle_mode if shape == "triangle" else None
     pending = [
         task
         for task in tasks
-        if (task.rule, shape, triangle_mode, task.grid, steps, task.seed, density) not in done
+        if (task.rule, shape, triangle_mode, task.grid, steps, task.seed, density, surface)
+        not in done
     ]
     for record in map_tasks(classify_rule, pending, workers):
         append_jsonl(out_path, record.to_json())

@@ -59,7 +59,9 @@ on a football, and a different sheet. That one is not here.
 
 ## What happens on them
 
-Conway's Life (`B3/S23`), one glider, 50 x 50 squares, from each of 100 starting places:
+Conway's Life (`B3/S23`), one glider heading down and to the right, 50 x 50 squares, from each of
+100 starting places 5 cells apart. (Headed another way, more of them can end at a curved corner, on
+the double torus too.)
 
 | Surface | What becomes of the glider |
 | --- | --- |
@@ -70,22 +72,47 @@ Conway's Life (`B3/S23`), one glider, 50 x 50 squares, from each of 100 starting
 | projective plane | after 400 from 90 places; from the other 10 it dies at a curved corner |
 | double torus | after 200 from the 60 places that miss the door; after 400, by way of the other torus, from the 40 that go through it |
 
-On the hyperbolic plane Conway's rule soon comes to rest: five soups of 50 x 50 squares had all
-settled by generation 72. A square there has 12 neighbours, so other rules are the lively ones:
-`B34/S23`, `B35/S345` and `B345/S23` were all still changing after 2,000 generations, from five
-soups each.
+On a patch of the hyperbolic plane Conway's rule soon comes to rest, and that is the edge's doing:
+79% of the squares in a patch of 50 x 50 are short of neighbours. With no edge it keeps going, given
+room and a start that is neither too sparse nor too dense. On `closed-hyperbolic` surfaces (below)
+of 330 to 14,400 squares, eight soups at each of seven sizes, started with 30% of the cells alive,
+were all still changing after 2,000 generations, with 27% alive at every size, while every such
+soup on a patch of up to 14,400 had settled by generation 130. On 90 squares or fewer they all came
+to rest, and so did those started with 5% or 60% alive on 3,720. (An earlier version of this page
+put the rest down to a square's 12 neighbours there. That was a guess, and wrong.)
+`B34/S23`, `B35/S345` and `B345/S23` keep going on the patch too, thinner than without the edge.
+
+## One more, for experiments: `closed-hyperbolic`
+
+Most of a hyperbolic patch is at its edge or near it, so what is measured on one is mostly the
+edge's doing. `closed-hyperbolic` is the same tiling (5 squares, 7 triangles or 4 hexagons at every
+corner) wrapped up so that it has no edge anywhere. It has two sides, is in one piece, and has one
+hole more for every 10 squares, 28 triangles or 4 hexagons. Every cell is like every other, as on
+a torus. The app does not offer it, having no way to draw it; `census`, `sweep` and `damage` do.
+
+`width` x `height` is only the number of cells, and only some numbers are possible:
+`core.closed_hyperbolic.closed_sizes(shape, triangle_mode, at_most)` lists the ones known here, up
+to 100,000. For squares: 30, 40, 90, 330, 900, 1280, 1710, 3720, 3750, 6090, 8610, 14400, 14700,
+18750, 19800 and seven larger. For triangles: 56 (Klein's quartic), 168, 364, 3276, 4060, 10752,
+11480, 13244, 19208 and three larger. For hexagons there are 79, from 12 to 97,920. Any other number
+is refused, and the message names the nearest ones.
+
+Being closed, it is like the endless plane only so far out. `plane_like_steps(shape, cells,
+triangle_mode)` says how many steps, from neighbour to neighbour: for that many generations each
+cell does exactly what it would do on the plane. The number is small and does not grow steadily with
+the size: 4 for 3,720 squares, 3 for 8,610, 4 for 19,800.
 
 ## Neighbours
 
 Two cells are neighbours when they touch, as on any grid here: at a side or a corner for squares
 and edge+vertex triangles, at a side for hexagons and edge triangles. Each counts once, however
-many places it touches in, and a cell is never its own neighbour. So the cells at a curved corner
-have fewer neighbours than the rest (6 for a square at a corner of the sphere) or more (12 at a
-corner of the double torus).
+many places it touches in, and a cell is never its own neighbour. So where corners count, the cells
+at a curved corner have fewer neighbours than the rest (6 for a square at a corner of the sphere) or
+more (12 at a corner of the double torus).
 
-Rules name counts up to what an ordinary cell has. That is the lattice's usual number everywhere but
-on the hyperbolic plane, where a square has 12 neighbours and an edge+vertex triangle 15
-(hexagons and edge triangles keep their 6 and 3).
+In the app and on the command line rules name counts up to what an ordinary cell has. That is the
+lattice's usual number everywhere but on `hyperbolic` and `closed-hyperbolic`, where a square has 12
+neighbours and an edge+vertex triangle 15 (hexagons and edge triangles keep their 6 and 3).
 
 ## Sizes
 
@@ -136,6 +163,9 @@ and of its sides.
 - **The hyperbolic plane** against its symmetry group: the number of cells at each number of steps
   from the middle is compared with a count made in exact arithmetic, with nothing in common with
   the code that builds the patch.
+- **The closed hyperbolic surfaces** are counted like the others, laid over themselves from other
+  cells to check that no cell is special, laid under the hyperbolic patch to check how far out they
+  are like the plane, and the small ones are compared with the same surfaces made another way.
 - **The pictures** are read off the same list of joined sides that the simulation is built from, and
   the tests check that every shape in space closes up exactly where its sheet is joined.
 - **Sizes.** For each surface made by joining a sheet, on each lattice, every size up to 21 x 7 is
@@ -149,8 +179,11 @@ and of its sides.
 the meaning it always had, 1 for a torus and 0 for a flat plane, and is NULL on the others. A
 database made before the surface was a setting takes tori and flat planes only.
 
-`census`, `sweep`, `soup`, `damage` and `discover` always run on a torus, whatever the config says:
-their records have no field for a surface yet.
+`census`, `sweep` and `damage` take `--surface`, a torus unless it is given and whatever the config
+says. Their records name the surface only when it is not a torus, so a torus's record is what it
+always was, and a record that names none is a torus's. `soup` and `discover` always run on a torus:
+`soup` names objects up to translation, which only a torus has in every direction, and `discover`
+scores its rules on one. [experiments.md](experiments.md#on-another-surface) has the details.
 
 ## In the code
 

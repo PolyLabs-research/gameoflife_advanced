@@ -1,10 +1,10 @@
 """Damage spreading as a headless experiment: how far one flipped cell's effect spreads. For one
-rule on one lattice, at each (torus size, initial density, seed), a soup is optionally run for
+rule on one lattice, at each (grid size, initial density, seed), a soup is optionally run for
 `warmup` generations, then copied, `flips` random cells of the copy are flipped, and both twins
 are stepped side by side (`experiments.runner.run_damage_spreading`, the method discovery
 scores rules with). The record holds the number of cells in which the twins differ at every
-generation: a chaotic rule spreads the damage over a finite fraction of the torus, a frozen one
-heals or keeps it local.
+generation: a chaotic rule spreads the damage over a finite fraction of the grid, a frozen one
+heals or keeps it local. The grid is a torus, or another surface when one is named.
 
 Single species only, so the dynamics are deterministic: the twins step with copies of one random
 stream (common random numbers) that has nothing to decide, and once they agree they agree for
@@ -20,13 +20,16 @@ from dataclasses import asdict, dataclass
 import numpy as np
 
 from latticelife.config import Config
-from latticelife.core.geometries import max_degree
 from latticelife.core.rules import Rule
 from latticelife.experiments.harness import (
     GridLabel,
     append_jsonl,
+    as_record,
+    check_sizes,
     map_tasks,
+    on_one_surface,
     parse_grid,
+    recorded_rule,
     resume_keys,
     single_species_session,
 )
@@ -42,6 +45,7 @@ RECORD_KEY: tuple[str, ...] = (
     "steps",
     "flips",
     "warmup",
+    "surface",
 )
 
 
@@ -61,9 +65,10 @@ class DamageRecord:
     final: float  # differing[-1] / cells
     peak: float  # max(differing) / cells
     healed_at: int | None  # first generation after the flip at which the twins agree again
+    surface: str = "torus"
 
     def to_json(self) -> dict:
-        return asdict(self)
+        return as_record(asdict(self))
 
 
 @dataclass(frozen=True)
@@ -77,6 +82,7 @@ class DamageTask:
     steps: int
     flips: int = 1
     warmup: int = 0
+    surface: str = "torus"
 
 
 def damage_point(task: DamageTask) -> DamageRecord:
@@ -87,9 +93,8 @@ def damage_point(task: DamageTask) -> DamageRecord:
         raise ValueError(f"need flips >= 1 and warmup >= 0 (got {task.flips}, {task.warmup})")
     rule = Rule.from_bs_string(task.rule)
     triangle_mode = task.config.grid.triangle_mode
-    n = max_degree(task.shape, triangle_mode)
     session = single_species_session(
-        task.config, rule, task.shape, task.grid, task.density, task.seed
+        task.config, rule, task.shape, task.grid, task.density, task.seed, task.surface
     )
     for _ in range(task.warmup):
         session.step()
@@ -98,7 +103,7 @@ def damage_point(task: DamageTask) -> DamageRecord:
     differing = [int(v) for v in np.rint(np.asarray(h) * cells)]
     healed_at = next((t for t in range(1, len(differing)) if differing[t] == 0), None)
     return DamageRecord(
-        rule=rule.to_bs_string(n),
+        rule=recorded_rule(rule, task.shape, triangle_mode, task.surface),
         shape=task.shape,
         triangle_mode=triangle_mode if task.shape == "triangle" else None,
         grid=parse_grid(task.grid),
@@ -112,6 +117,7 @@ def damage_point(task: DamageTask) -> DamageRecord:
         final=differing[-1] / cells,
         peak=max(differing) / cells,
         healed_at=healed_at,
+        surface=task.surface,
     )
 
 
@@ -127,20 +133,22 @@ def run_damage(
     workers: int = 1,
     flips: int = 1,
     warmup: int = 0,
+    surface: str = "torus",
 ) -> Iterator[DamageRecord]:
     """Every (grid, density, seed) not already recorded in `out_path`, appended to it as it
     finishes and yielded."""
-    n = max_degree(shape, config.grid.triangle_mode)
-    rule_text = rule.to_bs_string(n)
+    grids = [parse_grid(grid) for grid in grids]
+    check_sizes(shape, grids, config.grid.triangle_mode, surface)
+    rule_text = recorded_rule(rule, shape, config.grid.triangle_mode, surface)
     triangle_mode = config.grid.triangle_mode if shape == "triangle" else None
+    run = (steps, flips, warmup, surface)  # what every task shares, last in RECORD_KEY too
     done = resume_keys(out_path, RECORD_KEY)
     tasks = [
-        DamageTask(config, rule_text, shape, grid, float(density), seed, steps, flips, warmup)
-        for grid in (parse_grid(g) for g in grids)
+        DamageTask(config, rule_text, shape, grid, float(density), seed, *run)
+        for grid in grids
         for density in densities
         for seed in seeds
-        if (rule_text, shape, triangle_mode, grid, float(density), seed, steps, flips, warmup)
-        not in done
+        if (rule_text, shape, triangle_mode, grid, float(density), seed, *run) not in done
     ]
     for record in map_tasks(damage_point, tasks, workers):
         append_jsonl(out_path, record.to_json())
@@ -148,10 +156,10 @@ def run_damage(
 
 
 def summarise(records: Iterable[DamageRecord | dict]) -> dict:
-    """Per torus size: runs, the mean final damage fraction, and the share that healed."""
+    """Per grid size: runs, the mean final damage fraction, and the share that healed, for the
+    records of one surface (ValueError for a mixture: the summary has no place to say which)."""
     by_grid: dict[str, list[dict]] = {}
-    for record in records:
-        data = record if isinstance(record, dict) else record.to_json()
+    for data in on_one_surface(r if isinstance(r, dict) else r.to_json() for r in records):
         by_grid.setdefault(str(data["grid"]), []).append(data)
     return {
         grid: {
