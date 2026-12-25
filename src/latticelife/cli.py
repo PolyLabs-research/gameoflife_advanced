@@ -25,11 +25,13 @@ request, and the polling loop then stops the worker, so no handler ever touches 
 (docs/experiments.md): each appends one JSON record per task to a JSONL file as the task
 finishes, skips the tasks that file already holds when started again, reports progress on
 stderr, and prints a JSON summary on stdout. Ctrl+C, SIGTERM and SIGHUP stop one with
-everything finished so far written (exit 130). `--grid` takes `L` for a square torus or `WxH`
-for a rectangle. Their arguments that depend on each other (a rule's counts against the
-lattice's degree, a torus size against the shape) are checked before anything runs, and a
-problem is one line on stderr with exit status 2, like a bad config. `observe` reads such files
-and prints their observables (`experiments.observables`), one JSON row per line.
+everything finished so far written (exit 130). `--grid` takes `L` for a square grid or `WxH`
+for a rectangle. `census`, `sweep` and `damage` run on a torus, or on the `--surface` they are
+given; `soup` and `discover` always on a torus. Their arguments that depend on each other (a
+rule's counts against the lattice's degree, a size against the shape and the surface) are checked
+before anything runs, and a problem is one line on stderr with exit status 2, like a bad config.
+`observe` reads such files and prints their observables (`experiments.observables`), one JSON row
+per line.
 """
 
 from __future__ import annotations
@@ -60,14 +62,24 @@ from latticelife.config import (
     project_root_for,
     validate_config,
 )
-from latticelife.core.geometries import SHAPES, max_degree, validate_dimensions
+from latticelife.core.geometries import SHAPES
 from latticelife.core.lattice import TIE_BREAKS
 from latticelife.core.lifeform import Lifeform
 from latticelife.core.rules import Rule
-from latticelife.core.surfaces import SURFACES, neighbour_count, validate_surface
+from latticelife.core.surfaces import (
+    EXPERIMENT_SURFACES,
+    SURFACES,
+    neighbour_count,
+    validate_surface,
+)
 from latticelife.discovery.worker import EXIT_LOCKED, STOP_SIGNALS, DiscoveryWorker
 from latticelife.experiments import census, damage, objects, observables, sweeps
-from latticelife.experiments.harness import grid_dimensions, parse_grid, read_jsonl
+from latticelife.experiments.harness import (
+    grid_dimensions,
+    parse_grid,
+    read_jsonl,
+    record_surface,
+)
 from latticelife.logging import configure_logging, log_event, log_path
 from latticelife.recording.recorder import Recorder, RecorderOpenError, RecorderSchemaError
 from latticelife.session.session import SimulationSession
@@ -116,7 +128,7 @@ def _unit_fraction(text: str) -> float:
 
 
 def _grid_size(text: str) -> int | str:
-    """A torus size: `L` for a square torus, `WxH` for a rectangle."""
+    """A grid size: `L` for a square, `WxH` for a rectangle."""
     try:
         return parse_grid(text)
     except ValueError as exc:
@@ -144,7 +156,7 @@ def _even_positive_int(text: str) -> int:
 _PROGRESS_EVERY = 100
 
 
-_GRID_HELP = "torus sizes: L for a square torus, WxH for a rectangle (default 32)"
+_GRID_HELP = "grid sizes: L for a square, WxH for a rectangle (default 32)"
 
 
 _TIE_BREAK_HELP = (
@@ -165,6 +177,12 @@ def _with_tie_break(config: Config, kind: str | None) -> Config:
 _SURFACE_HELP = (
     "how the sheet of cells is joined up (docs/surfaces.md). Default: the config's grid.surface, "
     "or what its grid.wrap says"
+)
+
+
+_EXPERIMENT_SURFACE_HELP = (
+    "how the sheet of cells is joined up (docs/surfaces.md), whatever the config's grid.surface "
+    "says. Default: torus"
 )
 
 
@@ -216,6 +234,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "'random:N' (N random rules, reproducible with simulation.seed), or B/S strings",
     )
     census_parser.add_argument("--grid", type=_grid_size, nargs="+", default=[32], help=_GRID_HELP)
+    _add_surface_argument(census_parser)
     census_parser.add_argument("--steps", type=_positive_int, default=500)
     census_parser.add_argument("--seeds", type=_positive_int, default=1, help="soups per rule")
     census_parser.add_argument("--density", type=_unit_fraction, default=0.5)
@@ -225,11 +244,12 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_experiment_arguments(census_parser)
 
     sweep_parser = subparsers.add_parser(
-        "sweep", help="Survival of one rule over initial densities, torus sizes and seeds."
+        "sweep", help="Survival of one rule over initial densities, grid sizes and seeds."
     )
     sweep_parser.add_argument("--rule", required=True, help="a B/S string, e.g. B3/S23")
     sweep_parser.add_argument("--shape", choices=SHAPES, required=True)
     sweep_parser.add_argument("--grid", type=_grid_size, nargs="+", default=[32], help=_GRID_HELP)
+    _add_surface_argument(sweep_parser)
     sweep_parser.add_argument(
         "--densities",
         nargs="+",
@@ -242,7 +262,8 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_experiment_arguments(sweep_parser)
 
     soup_parser = subparsers.add_parser(
-        "soup", help="Catalogue the objects (still lifes, oscillators, spaceships) soups leave."
+        "soup",
+        help="Catalogue the objects (still lifes, oscillators, spaceships) soups leave on a torus.",
     )
     soup_parser.add_argument("--rule", required=True, help="a B/S string, e.g. B3/S23")
     soup_parser.add_argument("--shape", choices=SHAPES, required=True)
@@ -269,6 +290,7 @@ def _build_parser() -> argparse.ArgumentParser:
     damage_parser.add_argument("--rule", required=True, help="a B/S string, e.g. B3/S23")
     damage_parser.add_argument("--shape", choices=SHAPES, required=True)
     damage_parser.add_argument("--grid", type=_grid_size, nargs="+", default=[32], help=_GRID_HELP)
+    _add_surface_argument(damage_parser)
     damage_parser.add_argument(
         "--densities",
         nargs="+",
@@ -309,6 +331,15 @@ def _build_parser() -> argparse.ArgumentParser:
     observe_parser.add_argument("--rule", default=None, help="only records of this B/S rule")
 
     return parser
+
+
+def _add_surface_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--surface",
+        choices=(*SURFACES, *EXPERIMENT_SURFACES),
+        default="torus",
+        help=_EXPERIMENT_SURFACE_HELP,
+    )
 
 
 def _add_experiment_arguments(parser: argparse.ArgumentParser) -> None:
@@ -566,13 +597,14 @@ def run_discover(args: argparse.Namespace) -> int:
 # --- the mathematics experiments -------------------------------------------------------------
 
 
-def _parse_rule(text: str, shape: str, config: Config) -> Rule:
-    """A B/S string checked against the lattice: a count above its degree is a ConfigError."""
+def _parse_rule(text: str, shape: str, config: Config, surface: str = "torus") -> Rule:
+    """A B/S string checked against the lattice: a count above the neighbours an ordinary cell of
+    it has on `surface` is a ConfigError."""
     try:
         rule = Rule.from_bs_string(text)
     except ValueError as exc:
         raise ConfigError(f"--rule(s): {exc}") from None
-    n = max_degree(shape, config.grid.triangle_mode)
+    n = neighbour_count(shape, config.grid.triangle_mode, surface)
     too_big = sorted((rule.birth | rule.survive) - set(range(n + 1)))
     if too_big:
         raise ConfigError(
@@ -587,8 +619,8 @@ def _parse_rule(text: str, shape: str, config: Config) -> Rule:
 _MAX_ENUMERATED_RULES = 2**18
 
 
-def _census_rules(specs: list[str], shape: str, config: Config) -> list[Rule]:
-    n = max_degree(shape, config.grid.triangle_mode)
+def _census_rules(specs: list[str], shape: str, config: Config, surface: str) -> list[Rule]:
+    n = neighbour_count(shape, config.grid.triangle_mode, surface)
     if specs in (["all"], ["dual"]):
         size = census.rule_space_size(n)
         if size > _MAX_ENUMERATED_RULES:
@@ -603,16 +635,19 @@ def _census_rules(specs: list[str], shape: str, config: Config) -> list[Rule]:
         return [Rule.random(n, 0.5, 0.5, rng) for _ in range(count)]
     if any(spec in ("all", "dual") or spec.startswith("random:") for spec in specs):
         raise ConfigError("--rules: 'all', 'dual' and 'random:N' stand alone, not in a list")
-    return [_parse_rule(spec, shape, config) for spec in specs]
+    return [_parse_rule(spec, shape, config, surface) for spec in specs]
 
 
-def _check_torus_sizes(shape: str, sizes: list[int | str], config: Config) -> None:
+def _check_sizes(
+    shape: str, sizes: list[int | str], config: Config, surface: str = "torus"
+) -> None:
+    where = "" if surface == "torus" else f"--surface {surface} "
     for size in sizes:
         width, height = grid_dimensions(size)
         try:
-            validate_dimensions(shape, width, height, True, config.grid.triangle_mode)
+            validate_surface(shape, width, height, surface, config.grid.triangle_mode)
         except ValueError as exc:
-            raise ConfigError(f"--grid {size}: {exc}") from None
+            raise ConfigError(f"{where}--grid {size}: {exc}") from None
 
 
 def _parse_densities(specs: list[str]) -> list[float]:
@@ -653,6 +688,11 @@ def _rule_slug(rule: Rule, n: int) -> str:
     return rule.to_bs_string(n).replace("/", "").replace(",", "-")
 
 
+def _lattice_slug(args: argparse.Namespace) -> str:
+    """The lattice in a default output file's name, with the surface unless it is a torus."""
+    return args.shape if args.surface == "torus" else f"{args.shape}-{args.surface}"
+
+
 def _default_out(args: argparse.Namespace, name: str) -> Path:
     return args.out if args.out is not None else project_root_for(args.config) / "out" / name
 
@@ -687,12 +727,20 @@ def _run_experiment(label: str, records, total: int, summary: dict) -> int:
 
 def run_census(args: argparse.Namespace) -> int:
     config = _load_config(args.config)
-    _check_torus_sizes(args.shape, args.grid, config)
-    rules = _census_rules(args.rules, args.shape, config)
-    out = _default_out(args, f"census-{args.shape}.jsonl")
+    _check_sizes(args.shape, args.grid, config, args.surface)
+    rules = _census_rules(args.rules, args.shape, config, args.surface)
+    out = _default_out(args, f"census-{_lattice_slug(args)}.jsonl")
     seeds = list(range(1, args.seeds + 1))
     tasks = census.census_tasks(
-        config, args.shape, rules, args.grid, seeds, args.steps, args.density, args.tail
+        config,
+        args.shape,
+        rules,
+        args.grid,
+        seeds,
+        args.steps,
+        args.density,
+        args.tail,
+        args.surface,
     )
     summary: dict = {"out": str(out), "rules": len(rules), "planned": len(tasks)}
     records: list[census.RuleRecord] = []
@@ -709,6 +757,7 @@ def run_census(args: argparse.Namespace) -> int:
             out,
             workers=args.workers,
             tail=args.tail,
+            surface=args.surface,
         ):
             records.append(record)
             yield record
@@ -722,23 +771,34 @@ def run_census(args: argparse.Namespace) -> int:
 
 def run_sweep(args: argparse.Namespace) -> int:
     config = _load_config(args.config)
-    rule = _parse_rule(args.rule, args.shape, config)
-    _check_torus_sizes(args.shape, args.grid, config)
+    rule = _parse_rule(args.rule, args.shape, config, args.surface)
+    _check_sizes(args.shape, args.grid, config, args.surface)
     densities = _parse_densities(args.densities)
-    n = max_degree(args.shape, config.grid.triangle_mode)
-    out = _default_out(args, f"sweep-{args.shape}-{_rule_slug(rule, n)}.jsonl")
+    n = neighbour_count(args.shape, config.grid.triangle_mode, args.surface)
+    out = _default_out(args, f"sweep-{_lattice_slug(args)}-{_rule_slug(rule, n)}.jsonl")
     seeds = list(range(1, args.seeds + 1))
     total = len(args.grid) * len(densities) * len(seeds)
     summary: dict = {"out": str(out), "rule": rule.to_bs_string(n), "planned": total}
     records = sweeps.run_sweep(
-        config, rule, args.shape, args.grid, densities, seeds, args.steps, out, args.workers
+        config,
+        rule,
+        args.shape,
+        args.grid,
+        densities,
+        seeds,
+        args.steps,
+        out,
+        args.workers,
+        args.surface,
     )
     status = _run_experiment("sweep", records, total, summary)
     # Thresholds from everything in the file, this run's records and earlier ones alike.
     table = sweeps.survival_table(
         r
         for r in read_jsonl(out)
-        if r.get("rule") == summary["rule"] and r.get("steps") == args.steps
+        if r.get("rule") == summary["rule"]
+        and r.get("steps") == args.steps
+        and record_surface(r) == args.surface
     )
     summary["critical_densities"] = {
         str(grid): sweeps.critical_densities([(d, p) for d, p, _ in points])
@@ -751,8 +811,8 @@ def run_sweep(args: argparse.Namespace) -> int:
 def run_soup(args: argparse.Namespace) -> int:
     config = _load_config(args.config)
     rule = _parse_rule(args.rule, args.shape, config)
-    _check_torus_sizes(args.shape, [args.grid], config)
-    n = max_degree(args.shape, config.grid.triangle_mode)
+    _check_sizes(args.shape, [args.grid], config)
+    n = neighbour_count(args.shape, config.grid.triangle_mode)
     out = _default_out(args, f"soups-{args.shape}-{_rule_slug(rule, n)}.jsonl")
     seeds = list(range(1, args.seeds + 1))
     summary: dict = {"out": str(out), "rule": rule.to_bs_string(n), "planned": len(seeds)}
@@ -784,11 +844,11 @@ def run_soup(args: argparse.Namespace) -> int:
 
 def run_damage(args: argparse.Namespace) -> int:
     config = _load_config(args.config)
-    rule = _parse_rule(args.rule, args.shape, config)
-    _check_torus_sizes(args.shape, args.grid, config)
+    rule = _parse_rule(args.rule, args.shape, config, args.surface)
+    _check_sizes(args.shape, args.grid, config, args.surface)
     densities = _parse_densities(args.densities)
-    n = max_degree(args.shape, config.grid.triangle_mode)
-    out = _default_out(args, f"damage-{args.shape}-{_rule_slug(rule, n)}.jsonl")
+    n = neighbour_count(args.shape, config.grid.triangle_mode, args.surface)
+    out = _default_out(args, f"damage-{_lattice_slug(args)}-{_rule_slug(rule, n)}.jsonl")
     seeds = list(range(1, args.seeds + 1))
     total = len(args.grid) * len(densities) * len(seeds)
     summary: dict = {"out": str(out), "rule": rule.to_bs_string(n), "planned": total}
@@ -804,6 +864,7 @@ def run_damage(args: argparse.Namespace) -> int:
         workers=args.workers,
         flips=args.flips,
         warmup=args.warmup,
+        surface=args.surface,
     )
     status = _run_experiment("damage", records, total, summary)
     summary["by_grid"] = damage.summarise(
@@ -813,6 +874,7 @@ def run_damage(args: argparse.Namespace) -> int:
         and r.get("steps") == args.steps
         and r.get("flips") == args.flips
         and r.get("warmup") == args.warmup
+        and record_surface(r) == args.surface
     )
     print(json.dumps(summary))
     return status

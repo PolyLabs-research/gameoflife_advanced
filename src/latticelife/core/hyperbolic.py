@@ -5,7 +5,8 @@ each (5 squares, 7 triangles, 4 hexagons) and the cells no longer lie flat: they
 hyperbolic plane, the plane that is curved the same negative amount everywhere. All its cells are
 alike, the same size and with the same neighbourhood; only a flat picture of it has to draw the
 far ones smaller. The number of cells within a distance grows exponentially with it, so in any
-patch, however large, a good part of the cells are at the edge.
+patch, however large, a good part of the cells are at the edge. (`core.closed_hyperbolic` has the
+same tilings with no edge.)
 
 `grow(shape, n)` gives the n cells nearest the middle cell, numbered outwards from it, joined
 side to side (`across`, `back`: `core.surfaces.Gluing`'s arrays, no side ever mirrored).

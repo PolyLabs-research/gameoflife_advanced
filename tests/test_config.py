@@ -205,6 +205,7 @@ def test_join_as_says_a_torus_and_a_plane_with_wrap():
         ({"surface": "mobius", "shape": "hexagon"}, r"grid\.width/grid\.height: .*odd width"),
         ({"surface": "sphere", "width": 51}, r"grid\.width/grid\.height: .*even width"),
         ({"surface": "sphere", "shape": "hexagon"}, r"grid\.surface: Hexagons cannot be joined"),
+        ({"surface": "closed-hyperbolic"}, r"grid\.surface: 'closed-hyperbolic' is for exp"),
         ({"surface": "plane", "wrap": True, "shape": "hexagon", "width": 51}, None),  # any size
     ],
 )

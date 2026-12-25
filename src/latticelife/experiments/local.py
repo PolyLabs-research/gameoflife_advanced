@@ -1,4 +1,4 @@
-"""Local settling times: when each block of a torus enters its final cycle.
+"""Local settling times: when each block of a grid enters its final cycle.
 
 A soup's transient is the first generation T from which the whole grid repeats with its period
 P. Every region of the grid repeats with period P from then on, but most regions get there
@@ -16,6 +16,15 @@ exceeds `max_period` (the second pass holds P grids), has no local transients.
 The grid's height and width must be multiples of every block size. Local transients are what an
 extreme-value account of settling times is about: the global transient is their maximum, and
 whether they are independent and the same on every torus can be checked from them.
+
+The grid is a torus, or another surface made from a sheet of cells when one is named. The blocks
+tile the sheet, whose rows and columns do not know how its sides are joined, so no block reaches
+across a seam: it stops at the sheet's edge, and the cells it touches there belong to another
+block. On the double torus a seam also runs down the middle of the sheet, between its two tori,
+and along the door in each. A block with such a seam inside it is a patch of the sheet but not of
+the surface: the cells on the seam's two sides are side by side on the sheet only. The hyperbolic
+surfaces have no sheet. Their cells are only numbered, so a block of rows and columns there would
+be a set of cells from all over, and they are refused.
 """
 
 from __future__ import annotations
@@ -26,14 +35,16 @@ from dataclasses import asdict, dataclass
 import numpy as np
 
 from latticelife.config import Config
-from latticelife.core.geometries import max_degree
 from latticelife.core.rules import Rule
 from latticelife.experiments.harness import (
     GridLabel,
     append_jsonl,
+    as_record,
+    check_sizes,
     grid_dimensions,
     map_tasks,
     parse_grid,
+    recorded_rule,
     resume_keys,
     single_species_session,
 )
@@ -48,7 +59,10 @@ RECORD_KEY: tuple[str, ...] = (
     "seed",
     "steps",
     "blocks",
+    "surface",
 )
+# The surfaces not made from a sheet (see the module docstring).
+NO_SHEET: tuple[str, ...] = ("hyperbolic", "closed-hyperbolic")
 
 
 @dataclass(frozen=True)
@@ -62,6 +76,7 @@ class LocalTask:
     steps: int
     blocks: tuple[int, ...] = (8,)
     max_period: int = 4096
+    surface: str = "torus"
 
 
 @dataclass(frozen=True)
@@ -81,12 +96,19 @@ class LocalRecord:
     # None when the soup did not repeat within `steps` or its period exceeded max_period.
     local: dict[str, list[int]] | None
     note: str = ""
+    surface: str = "torus"
 
     def to_json(self) -> dict:
-        return asdict(self)
+        return as_record(asdict(self))
 
 
-def _check_blocks(width: int, height: int, blocks: Sequence[int]) -> None:
+def _check_blocks(grid: GridLabel, blocks: Sequence[int], surface: str) -> None:
+    if surface in NO_SHEET:
+        raise ValueError(
+            f"local transients need a surface made from a sheet of cells, and {surface} is not: "
+            "its cells are only numbered, so a block of rows and columns is no patch of it"
+        )
+    width, height = grid_dimensions(grid)
     for b in blocks:
         if b < 1 or width % b or height % b:
             raise ValueError(f"block size {b} does not divide a {width}x{height} grid")
@@ -96,9 +118,9 @@ def local_point(task: LocalTask) -> LocalRecord:
     rule = Rule.from_bs_string(task.rule)
     triangle_mode = task.config.grid.triangle_mode
     width, height = grid_dimensions(task.grid)
-    _check_blocks(width, height, task.blocks)
+    _check_blocks(task.grid, task.blocks, task.surface)
     common = {
-        "rule": rule.to_bs_string(max_degree(task.shape, triangle_mode)),
+        "rule": recorded_rule(rule, task.shape, triangle_mode, task.surface),
         "shape": task.shape,
         "triangle_mode": triangle_mode if task.shape == "triangle" else None,
         "grid": parse_grid(task.grid),
@@ -106,11 +128,12 @@ def local_point(task: LocalTask) -> LocalRecord:
         "seed": task.seed,
         "steps": task.steps,
         "blocks": list(task.blocks),
+        "surface": task.surface,
     }
 
     def session():
         return single_species_session(
-            task.config, rule, task.shape, task.grid, task.density, task.seed
+            task.config, rule, task.shape, task.grid, task.density, task.seed, task.surface
         )
 
     first = session()
@@ -176,11 +199,15 @@ def run_local(
     out_path: str,
     blocks: Sequence[int] = (8,),
     workers: int = 1,
+    surface: str = "torus",
 ) -> Iterator[LocalRecord]:
     """Run every (grid, density, seed) task not already in `out_path`, appending one JSONL record
     per run as it finishes (resumable, as the other experiments)."""
-    n = max_degree(shape, config.grid.triangle_mode)
-    rule_text = rule.to_bs_string(n)
+    grids = [parse_grid(grid) for grid in grids]
+    for grid in grids:
+        _check_blocks(grid, blocks, surface)
+    check_sizes(shape, grids, config.grid.triangle_mode, surface)
+    rule_text = recorded_rule(rule, shape, config.grid.triangle_mode, surface)
     triangle_mode = config.grid.triangle_mode if shape == "triangle" else None
     done = resume_keys(out_path, RECORD_KEY)
     tasks: list[LocalTask] = []
@@ -191,17 +218,26 @@ def run_local(
                     rule_text,
                     shape,
                     triangle_mode,
-                    parse_grid(grid),
+                    grid,
                     float(density),
                     seed,
                     steps,
                     list(blocks),
+                    surface,
                 )
                 if _key(key) in done:
                     continue
                 tasks.append(
                     LocalTask(
-                        config, rule_text, shape, grid, float(density), seed, steps, tuple(blocks)
+                        config,
+                        rule_text,
+                        shape,
+                        grid,
+                        float(density),
+                        seed,
+                        steps,
+                        tuple(blocks),
+                        surface=surface,
                     )
                 )
     for record in map_tasks(local_point, tasks, workers):

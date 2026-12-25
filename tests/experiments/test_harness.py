@@ -32,9 +32,20 @@ def test_torus_config_sets_one_species_on_a_wrapped_square_torus():
     assert config.simulation.initial_alive_percentage == 0.3
 
 
+def test_torus_config_takes_another_surface_when_one_is_named():
+    config = load_config(DEFAULT_CONFIG_PATH)
+    bottle = torus_config(config, "hexagon", 12, 0.3, "klein")
+    assert bottle.grid.joined_as == "klein"
+    torus = torus_config(config, "hexagon", 12, 0.3)
+    assert torus_config(config, "hexagon", 12, 0.3, "torus") == torus
+    # But for the surface the two are one configuration.
+    assert replace(bottle, grid=bottle.grid.join_as("torus")) == torus
+    assert torus_config(config, "hexagon", 12, 0.3, "plane").grid.joined_as == "plane"
+
+
 def test_experiments_and_discovery_run_on_a_torus_whatever_the_configs_surface():
-    """Their records and scores say nothing of a surface, so a config set to a Klein bottle for
-    the app must not change what they measure."""
+    """An experiment's surface is its own argument, and discovery scores on a torus, so a config
+    set to a Klein bottle for the app must not change what they measure."""
     plain = load_config(DEFAULT_CONFIG_PATH)
     bottle = replace(plain, grid=plain.grid.join_as("klein"))
     assert torus_config(bottle, "hexagon", 12, 0.3) == torus_config(plain, "hexagon", 12, 0.3)

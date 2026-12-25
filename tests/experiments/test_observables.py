@@ -1,8 +1,11 @@
 """Observables (`experiments.observables`): numbers with intervals, and an honest bound, never a
 guess, for runs that did not repeat within their cap."""
 
+import contextlib
 import math
+import sqlite3
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +26,7 @@ from latticelife.experiments.observables import (
     wilson_interval,
 )
 from latticelife.experiments.sweeps import run_sweep
-from latticelife.recording.recorder import Recorder
+from latticelife.recording.recorder import _SCHEMAS, Recorder
 from latticelife.session.session import SimulationSession
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent.parent / "config" / "default.toml"
@@ -272,12 +275,11 @@ def test_damage_spread_means_the_final_damage_over_seeds():
 # --- density over time from an autorun database ---------------------------------------------
 
 
-def _record_session(recorder, config, rules, seed, generations=6, density=0.4):
-    from dataclasses import replace
-
+def _record_session(recorder, config, rules, seed, generations=6, density=0.4, surface="torus"):
+    grid = replace(config.grid, shape="square", width=10, height=10)
     session_config = replace(
         config,
-        grid=replace(config.grid, shape="square", width=10, height=10, wrap=True),
+        grid=grid.join_as(surface),
         simulation=replace(
             config.simulation, initial_alive_percentage=density, n_lifeforms=len(rules)
         ),
@@ -311,17 +313,32 @@ def test_density_series_averages_single_species_sessions(config, tmp_path):
     assert len(density_series(db, max_generation=3)) == 3
 
 
-def test_density_series_leaves_out_other_surfaces(config, tmp_path):
-    """A row says which torus it is for and has no field for a surface: a Klein bottle's sessions
-    must not be averaged into the torus's."""
-    from dataclasses import replace
-
+def test_density_series_keeps_surfaces_apart(config, tmp_path):
+    """Sessions on a Klein bottle or a flat plane are not averaged into the torus's: each surface
+    has its own rows."""
     life = Rule(birth={3}, survive={2, 3})
     db = tmp_path / "runs.db"
-    bottle = replace(config, grid=config.grid.join_as("klein"))
+    alive = {}
     with Recorder(db) as recorder:
-        torus = _record_session(recorder, config, [life], seed=1)
-        _record_session(recorder, bottle, [life], seed=2)
+        for seed, surface in enumerate(("torus", "plane", "klein"), 1):
+            alive[surface] = _record_session(recorder, config, [life], seed, surface=surface)
     rows = density_series(db, rule="B3/S23")
-    assert [r.sessions for r in rows] == [1] * 6
-    assert [r.mean for r in rows] == pytest.approx([alive / 100 for alive in torus])
+    assert [r.sessions for r in rows] == [1] * 18
+    for surface, counts in alive.items():
+        means = [r.mean for r in rows if r.surface == surface]
+        assert means == pytest.approx([count / 100 for count in counts])
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_density_series_reads_the_surface_off_wrap_in_an_older_database(config, tmp_path, version):
+    life = Rule(birth={3}, survive={2, 3})
+    db = tmp_path / "runs.db"
+    with contextlib.closing(sqlite3.connect(db)) as conn:  # a file from before the setting
+        conn.executescript(_SCHEMAS[version] + f"PRAGMA user_version = {version};")
+    with Recorder(db) as recorder:
+        for seed, surface in enumerate(("torus", "plane"), 1):
+            _record_session(recorder, config, [life], seed, surface=surface)
+    rows = density_series(db)
+    assert [(r.surface, r.generation) for r in rows] == [
+        (surface, generation) for surface in ("plane", "torus") for generation in range(1, 7)
+    ]

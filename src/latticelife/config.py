@@ -33,7 +33,13 @@ from typing import Any
 
 from latticelife.core.geometries import SHAPES, TRIANGLE_MODES, validate_dimensions
 from latticelife.core.lattice import MAX_TIE_BREAK_RADIUS, TIE_BREAKS, TieBreak
-from latticelife.core.surfaces import SURFACES, shape_can_make, surface_of, validate_surface
+from latticelife.core.surfaces import (
+    EXPERIMENT_SURFACES,
+    SURFACES,
+    shape_can_make,
+    surface_of,
+    validate_surface,
+)
 from latticelife.experiments.criticality import (
     BURN_IN_FRAC,
     Band,
@@ -423,6 +429,11 @@ def validate_config(config: Config) -> None:
         f"one of {', '.join(TRIANGLE_MODES)}",
         grid.triangle_mode,
     )
+    if grid.surface in EXPERIMENT_SURFACES:
+        raise ConfigError(
+            f"grid.surface: {grid.surface!r} is for experiments only (census, sweep and damage "
+            "take it as --surface): the app has no way to draw it"
+        )
     _check(
         grid.surface is None or grid.surface in SURFACES,
         "grid.surface",

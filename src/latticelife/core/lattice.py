@@ -106,8 +106,8 @@ class LatticeGrid:
         tie_break: TieBreak | None = None,
         surface: str | None = None,
     ) -> None:
-        """`surface` names the surface the cells are joined into (`core.surfaces.SURFACES`);
-        without it, `wrap` chooses between a torus and a flat plane."""
+        """`surface` names the surface the cells are joined into (one of `core.surfaces`' `SURFACES`
+        or `EXPERIMENT_SURFACES`); without it, `wrap` chooses between a torus and a flat plane."""
         self.lifeforms = lifeforms
         self.tie_break = tie_break if tie_break is not None else TieBreak()
         self.shape = shape

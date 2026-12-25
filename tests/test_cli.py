@@ -25,7 +25,7 @@ from latticelife import cli
 from latticelife import logging as ll_logging
 from latticelife.config import DEFAULT_CONFIG_PATH
 from latticelife.core.rules import parse_counts
-from latticelife.core.surfaces import SURFACES
+from latticelife.core.surfaces import EXPERIMENT_SURFACES, SURFACES
 from latticelife.discovery.worker import DiscoveryWorker, acquire_lineage_lock
 from latticelife.logging import LOG_DIR_ENV, configure_logging
 from latticelife.recording.recorder import _SCHEMAS
@@ -964,6 +964,24 @@ def test_census_refuses_to_enumerate_the_twelve_neighbour_triangle_rules(tmp_pat
             "between 0 and 1",
         ),
         (["soup", "--shape", "square", "--rule", "B9/S23"], "8 neighbours"),
+        (["census", "--shape", "hexagon", "--surface", "mobius"], "odd width (got 32)"),
+        (
+            ["sweep", "--shape", "hexagon", "--rule", "B2/S34", "--surface", "sphere"],
+            "--surface sphere --grid 32: Hexagons cannot be joined into a sphere",
+        ),
+        (
+            ["damage", "--shape", "square", "--rule", "B3/S23", "--surface", "double-torus"]
+            + ["--grid", "8", "6"],
+            "--surface double-torus --grid 6: A square double torus must be at least 8 x 3",
+        ),
+        (
+            ["sweep", "--shape", "square", "--rule", "B12,/S2", "--surface", "klein"],
+            "square cells have 8 neighbours",
+        ),
+        (
+            ["census", "--shape", "square", "--surface", "hyperbolic"],
+            "square cells with 12 neighbours have 2^26",
+        ),
     ],
 )
 def test_experiment_argument_problems_exit_2_with_one_line(
@@ -1092,7 +1110,7 @@ def test_a_malformed_grid_is_a_usage_error(tmp_path, log_dir, capsys, grid):
         cli.main(["sweep", "--rule", "B3/S23", "--shape", "square", "--grid", grid])
     assert exc.value.code == 2
     err = capsys.readouterr().err
-    assert "argument --grid" in err and ("torus size" in err or "at least 1" in err)
+    assert "argument --grid" in err and ("grid size" in err or "at least 1" in err)
 
 
 def test_a_rectangle_the_shape_cannot_wrap_exits_2(tmp_path, log_dir, capsys):
@@ -1143,6 +1161,109 @@ def test_observe_prints_one_row_per_setting(tmp_path, log_dir, capsys):
         rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
         assert len(rows) == 4 and all(r["event"] == event for r in rows)
         assert all(r["events"] + r["censored"] + r["never"] == 3 for r in rows)
+
+
+@pytest.mark.parametrize("command", ["census", "sweep", "damage"])
+def test_an_experiment_takes_a_surface_and_keeps_it_apart(tmp_path, log_dir, capsys, command):
+    """One output file, a torus and a Klein bottle: each run does its own tasks, its summary
+    counts its own records, and `observe` gives each surface its own row."""
+    config = write_config(tmp_path, grid__surface="mobius")  # not what an experiment goes by
+    out = tmp_path / "records.jsonl"
+    argv = [command, "--shape", "square", "--grid", "8", "--seeds", "2", "--steps", "20"]
+    argv += ["--rules", "B3/S23"] if command == "census" else ["--rule", "B3/S23"]
+    argv += [] if command == "census" else ["--densities", "0.5"]
+    argv += ["--config", str(config), "--out", str(out)]
+    bottle = [*argv, "--surface", "klein"]
+    for run, recorded in ((argv, 2), (bottle, 2), (argv, 0), (bottle, 0)):
+        assert cli.main(run) == 0
+        summary = json.loads(capsys.readouterr().out)
+        assert (summary["planned"], summary["records"]) == (2, recorded)
+        if command == "damage":
+            assert summary["by_grid"]["8"]["runs"] == 2
+    named = [record.get("surface") for record in _records(out)]
+    assert named == [None, None, "klein", "klein"]
+
+    quantity = {"census": "transient", "sweep": "survival", "damage": "damage"}[command]
+    assert cli.main(["observe", quantity, str(out)]) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [row.get("surface") for row in rows] == ["klein", None]
+
+
+def test_a_sweeps_thresholds_are_those_of_its_own_surface(tmp_path, log_dir, capsys):
+    """Made to say that every soup died on the torus, and that the one at density 0.8 lived on the
+    Klein bottle. Pooled, P(survive) would reach one half at 0.8, which is true of neither."""
+    config = write_config(tmp_path)
+    out = tmp_path / "sweep.jsonl"
+    argv = ["sweep", "--rule", "B3/S23", "--shape", "square", "--grid", "8", "--seeds", "1"]
+    argv += ["--densities", "0.2", "0.8", "--steps", "20", "--config", str(config)]
+    argv += ["--out", str(out)]
+    assert cli.main(argv) == cli.main([*argv, "--surface", "klein"]) == 0
+    capsys.readouterr()
+    records = _records(out)
+    for record in records:
+        record["survived"] = "surface" in record and record["density"] == 0.8
+    out.write_text("".join(json.dumps(record) + "\n" for record in records))
+    for surface, expected in (("torus", []), ("klein", [0.5])):
+        assert cli.main([*argv, "--surface", surface]) == 0
+        assert json.loads(capsys.readouterr().out)["critical_densities"] == {"8": expected}
+
+
+@pytest.mark.parametrize("command", ["census", "sweep", "damage"])
+def test_a_rule_may_name_the_counts_only_its_surface_has(tmp_path, log_dir, capsys, command):
+    """A square of the hyperbolic plane has 12 neighbours. A rule that names more than a torus's 8
+    is taken there and refused on a torus, and the summary finds the records by the same name."""
+    config = write_config(tmp_path)
+    out = tmp_path / "records.jsonl"
+    rule = "B3,12/S2,3,9"
+    argv = [command, "--shape", "square", "--grid", "8", "--seeds", "2", "--steps", "4"]
+    argv += ["--rules", rule] if command == "census" else ["--rule", rule, "--densities", "0.5"]
+    argv += ["--config", str(config), "--out", str(out)]
+    assert cli.main(argv) == 2
+    assert "[9, 12], but square cells have 8 neighbours" in capsys.readouterr().err
+    assert cli.main([*argv, "--surface", "hyperbolic"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert [record["rule"] for record in _records(out)] == [rule] * 2
+    if command != "census":
+        assert summary["rule"] == rule
+        by_grid = {"sweep": "critical_densities", "damage": "by_grid"}[command]
+        assert list(summary[by_grid]) == ["8"]
+
+
+def test_a_default_output_file_names_a_surface_that_is_not_a_torus(tmp_path, log_dir, capsys):
+    config = write_config(tmp_path)
+    ends = ["--grid", "8", "--seeds", "1", "--steps", "3", "--config", str(config)]
+    for argv, name in [
+        (["census", "--shape", "square", "--rules", "B3/S23"], "census-square-klein.jsonl"),
+        (["sweep", "--shape", "square", "--rule", "B3/S23"], "sweep-square-klein-B3S23.jsonl"),
+        (["damage", "--shape", "square", "--rule", "B3/S23"], "damage-square-klein-B3S23.jsonl"),
+    ]:
+        assert cli.main([*argv, *ends, "--surface", "klein"]) == 0
+        assert Path(json.loads(capsys.readouterr().out)["out"]) == tmp_path / "out" / name
+        assert cli.main([*argv, *ends]) == 0
+        torus = tmp_path / "out" / name.replace("-klein", "")
+        assert Path(json.loads(capsys.readouterr().out)["out"]) == torus
+
+
+def test_the_experiments_take_every_surface_there_is(capsys):
+    parse = cli._build_parser().parse_args
+    for argv in (
+        ["census", "--shape", "square"],
+        ["sweep", "--shape", "square", "--rule", "B3/S23"],
+        ["damage", "--shape", "square", "--rule", "B3/S23"],
+    ):
+        assert parse(argv).surface == "torus"
+        for surface in (*SURFACES, *EXPERIMENT_SURFACES):
+            assert parse([*argv, "--surface", surface]).surface == surface
+        with pytest.raises(SystemExit):
+            parse([*argv, "--surface", "teapot"])
+        capsys.readouterr()
+
+
+def test_soup_and_discover_have_no_surface_to_choose(capsys):
+    for argv in (["soup", "--rule", "B3/S23", "--shape", "square"], ["discover"]):
+        with pytest.raises(SystemExit) as exc:
+            cli.main([*argv, "--surface", "klein"])
+        assert exc.value.code == 2 and "--surface" in capsys.readouterr().err
 
 
 def test_observe_reports_a_missing_file_or_field_in_one_line(tmp_path, log_dir, capsys):

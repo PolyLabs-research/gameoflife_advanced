@@ -9,8 +9,18 @@ import inspect
 import pytest
 
 SIGNATURES = {
-    "harness.single_species_session": ["config", "rule", "shape", "size", "density", "seed"],
-    "harness.torus_config": ["config", "shape", "size", "density"],
+    "harness.single_species_session": [
+        "config",
+        "rule",
+        "shape",
+        "size",
+        "density",
+        "seed",
+        "surface",
+    ],
+    "harness.torus_config": ["config", "shape", "size", "density", "surface"],
+    "harness.check_sizes": ["shape", "grids", "triangle_mode", "surface"],
+    "harness.record_surface": ["record"],
     "harness.parse_grid": ["grid"],
     "harness.grid_dimensions": ["grid"],
     "harness.read_jsonl": ["path"],
@@ -27,6 +37,7 @@ SIGNATURES = {
         "steps",
         "out_path",
         "workers",
+        "surface",
     ],
     "sweeps.survival_table": ["records"],
     "census.classify_rule": ["task"],
@@ -41,6 +52,7 @@ SIGNATURES = {
         "out_path",
         "workers",
         "tail",
+        "surface",
     ],
     "damage.damage_point": ["task"],
     "damage.run_damage": [
@@ -55,6 +67,7 @@ SIGNATURES = {
         "workers",
         "flips",
         "warmup",
+        "surface",
     ],
     "observables.median_transient": ["records", "bootstrap_seed", "resamples"],
     "observables.survival": ["records"],
@@ -67,7 +80,16 @@ SIGNATURES = {
     "observables.extinction_outcome": ["record"],
     "observables.kaplan_meier_median": ["times", "censored", "never"],
     "observables.damage_curves": ["records"],
-    "series.count_series": ["config", "rule", "shape", "grid", "density", "seed", "steps"],
+    "series.count_series": [
+        "config",
+        "rule",
+        "shape",
+        "grid",
+        "density",
+        "seed",
+        "steps",
+        "surface",
+    ],
     "local.local_point": ["task"],
     "local.run_local": [
         "config",
@@ -80,6 +102,7 @@ SIGNATURES = {
         "out_path",
         "blocks",
         "workers",
+        "surface",
     ],
     "observables.object_sizes": ["records"],
     "competition.species_start": ["shape", "grid", "density", "seed", "shares", "species"],
@@ -105,6 +128,7 @@ SIGNATURES = {
         "density",
         "steps",
         "seed",
+        "surface",
     ],
 }
 
@@ -119,6 +143,7 @@ FIELDS = {
         "steps",
         "blocks",
         "max_period",
+        "surface",
     ],
     "local.LocalRecord": [
         "rule",
@@ -134,8 +159,18 @@ FIELDS = {
         "stopped_at",
         "local",
         "note",
+        "surface",
     ],
-    "sweeps.SweepTask": ["config", "rule", "shape", "grid", "density", "seed", "steps"],
+    "sweeps.SweepTask": [
+        "config",
+        "rule",
+        "shape",
+        "grid",
+        "density",
+        "seed",
+        "steps",
+        "surface",
+    ],
     "sweeps.SweepRecord": [
         "rule",
         "shape",
@@ -151,8 +186,19 @@ FIELDS = {
         "transient",
         "stopped_at",
         "no_repeat_before",
+        "surface",
     ],
-    "census.CensusTask": ["config", "rule", "shape", "grid", "steps", "seed", "density", "tail"],
+    "census.CensusTask": [
+        "config",
+        "rule",
+        "shape",
+        "grid",
+        "steps",
+        "seed",
+        "density",
+        "tail",
+        "surface",
+    ],
     "census.RuleRecord": [
         "rule",
         "shape",
@@ -176,6 +222,7 @@ FIELDS = {
         "mean_field",
         "dual",
         "no_repeat_before",
+        "surface",
     ],
     "damage.DamageTask": [
         "config",
@@ -187,6 +234,7 @@ FIELDS = {
         "steps",
         "flips",
         "warmup",
+        "surface",
     ],
     "damage.DamageRecord": [
         "rule",
@@ -203,6 +251,7 @@ FIELDS = {
         "final",
         "peak",
         "healed_at",
+        "surface",
     ],
     "observables.TransientRow": [
         "rule",
@@ -227,6 +276,7 @@ FIELDS = {
         "max_cap",
         "unsettled_seeds",
         "settling_times",
+        "surface",
     ],
     "observables.SurvivalRow": [
         "rule",
@@ -244,6 +294,21 @@ FIELDS = {
         "p",
         "low",
         "high",
+        "surface",
+    ],
+    "observables.DensityRow": [
+        "rule",
+        "shape",
+        "triangle_mode",
+        "width",
+        "height",
+        "generation",
+        "mean",
+        "sem",
+        "sessions",
+        "initial_density_min",
+        "initial_density_max",
+        "surface",
     ],
     "observables.DamageRow": [
         "rule",
@@ -263,6 +328,7 @@ FIELDS = {
         "mean_final",
         "low",
         "high",
+        "surface",
     ],
     "observables.EventTimeRow": [
         "rule",
@@ -285,6 +351,7 @@ FIELDS = {
         "times",
         "is_censored",
         "never_seeds",
+        "surface",
     ],
     "observables.CurveRow": [
         "rule",
@@ -301,6 +368,7 @@ FIELDS = {
         "warmup",
         "seeds",
         "curves",
+        "surface",
     ],
     "observables.ObjectSizeRow": [
         "rule",

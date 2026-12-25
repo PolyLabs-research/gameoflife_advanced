@@ -2,38 +2,81 @@
 
 Four headless commands turn the simulator into an instrument for exact, exhaustive results on
 the non-square lattices, where prior work is thin, and `observe` turns their records into
-numbers with uncertainty. Each runs one species on wrapped tori, so the
-dynamics are deterministic given the seed and every period reported is exact (a state seen
-twice), never inferred from a density trace.
+numbers with uncertainty. Each runs one species, so the dynamics are deterministic given the
+seed and every period reported is exact (a state seen twice), never inferred from a density
+trace. The grid is a wrapped torus unless `census`, `sweep` or `damage` is told another surface.
 
 ```bash
 uv run python -m latticelife.cli census --shape hexagon --rules dual --grid 32 --steps 500
 uv run python -m latticelife.cli sweep  --shape hexagon --rule B2/S34 --grid 16 32 64 --seeds 20
 uv run python -m latticelife.cli soup   --shape hexagon --rule B2/S34 --grid 64 --seeds 50
 uv run python -m latticelife.cli damage --shape hexagon --rule B2/S34 --grid 32 --seeds 20
+uv run python -m latticelife.cli sweep  --shape hexagon --rule B2/S34 --surface klein --grid 32
 uv run python -m latticelife.cli observe transient out/sweep-hexagon-B2S34.jsonl
 ```
 
-`--grid` takes `L` for a square torus or `WxH` for a rectangle (`--grid 24x26`), so sizes between
-squares can be sampled where a quantity changes fast. Records name a square torus by its side
-(`32`) and a rectangle by `"24x26"`. The wrap rules still apply: a hexagon torus needs an even
-width, a triangle torus an even width and height.
+`--grid` takes `L` for a square grid or `WxH` for a rectangle (`--grid 24x26`), so sizes between
+squares can be sampled where a quantity changes fast. Records name a square grid by its side
+(`32`) and a rectangle by `"24x26"`. Which sizes can be used depends on the surface: a hexagon
+torus needs an even width, a triangle torus an even width and height, and
+[surfaces.md](surfaces.md) has the rest.
 
 All four append one JSON record per task to a JSONL file as the task finishes (default
-`out/<command>-<shape>[-<rule>].jsonl` under the config's project root, or `--out PATH`), skip
-the tasks already in that file when started again, report progress on stderr every 100 records,
-and print a JSON summary on stdout. Ctrl+C, SIGTERM or SIGHUP stop a run with everything finished
-so far written (exit status 130). `--workers N` runs tasks in N processes; records then arrive in
-completion order, which changes nothing about their content. `--config` supplies the triangle
+`out/<command>-<shape>[-<surface>][-<rule>].jsonl` under the config's project root, with no surface
+in the name for a torus, or `--out PATH`), skip the tasks already in that file when started again,
+report progress on stderr every 100 records, and print a JSON summary on stdout. Ctrl+C, SIGTERM or
+SIGHUP stop a run with everything finished so far written (exit status 130). `--workers N` runs
+tasks in N processes; records then arrive in completion order, which changes nothing about their
+content. `--config` supplies the triangle
 neighbourhood (`grid.triangle_mode`), the static threshold and alert settings a session needs,
-and `simulation.seed` for `--rules random:N`; the grid shape and size come from the command
-itself, and the grid is always a torus, whatever surface the config's own is on. Argument problems that depend on each other (a count above the lattice's degree,
-a torus size the shape cannot wrap) are one line on stderr with exit status 2.
+and `simulation.seed` for `--rules random:N`; the grid's shape, size and surface come from the
+command itself, whatever the config's own grid is. Argument problems that depend on each other (a
+count above the lattice's degree, a size that cannot make the surface) are one line on stderr with
+exit status 2.
 
 The modules behind the commands (`latticelife.experiments.census`, `sweeps`, `objects`,
 `damage`, `observables`, `cost`, `periodicity`, and `latticelife.core.translations`) are
 importable for scripting and notebooks, with the same functions the commands call. The ones
 other projects rely on are listed, and kept stable, in [CHANGELOG.md](CHANGELOG.md).
+
+### On another surface
+
+`census`, `sweep` and `damage` take `--surface`, any of those in [surfaces.md](surfaces.md)
+(default `torus`), and so do the functions behind them, `run_local`, `count_series` and
+`measure_seconds_per_step`: there `surface` is always the last argument, or the last field of a
+task.
+
+They take one more, which the app does not offer: `closed-hyperbolic`, the hyperbolic plane wrapped
+up so that it has no edge (`core.closed_hyperbolic`). Most of a `hyperbolic` patch is at its edge or
+near it, so this is the one to use for what the curvature does. As on the patch, `--grid` only says
+how many cells there are, and only certain numbers can be made (squares: 30, 40, 90, ...): any other
+is refused, and the message names the nearest that can. `run_local` takes neither (its blocks need a
+sheet).
+
+- **Records.** A record names its surface as its last field, `"surface": "klein"`, only when it is
+  not a torus. A torus's record is byte for byte what it was before there was a choice, so older
+  files can still be rerun and compared line by line, and a record without the field is a torus's
+  wherever it is read. One file can hold several surfaces: resuming takes the same rule, grid and
+  seed on another surface as another task, and `observe` gives each surface its own rows.
+- **Seeds.** The start a seed gives depends on the number of cells and the density only. So one
+  seed starts every surface of a size from the same cells of the sheet, and what differs
+  afterwards is the surface's doing.
+- **Rules.** `--rule` takes counts up to what an ordinary cell has on the surface: the lattice's
+  usual number, but 12 for squares and 15 for edge+vertex triangles where one cell too many meets
+  at every corner. At the double torus's two curved corners a cell has more than that (12 squares,
+  18 edge+vertex triangles). A rule may say what happens at those counts too, from Python: it is
+  recorded whole, since there it is a different rule. So B1357/S1357 is not quite the parity rule
+  on a double torus of squares; B1,3,5,7,9,11/S1,3,5,7,9,11 is.
+- **What takes every cell to be alike.** Lambda, the mean-field map and the dual (below) count the
+  neighbours of an ordinary cell. Every cell is ordinary where the surface has no edge and all its
+  corners are alike, as on the torus and the Klein bottle; and, for hexagons and edge triangles,
+  whose neighbours meet at sides only, on any surface without an edge. Elsewhere `--rules dual`
+  does not cover the rule space: at an edge or a curved corner a rule and its dual do not mirror
+  each other.
+- **Always on a torus.** `soup` names objects up to translation and tells a spaceship by how far
+  it has moved, and only a torus can be slid along itself onto itself in every direction, so it
+  has no `--surface`. Nor has `discover`, whose scores are all measured on a torus of one size.
+  `experiments.coarse` and `experiments.competition` run on tori too.
 
 ### When a run does not repeat
 
@@ -58,14 +101,17 @@ counts 0..degree, written `B3/S23` (see the README for counts of 10 and above).
 | square (Moore)          | 8      | 2^18 = 262,144   | yes, but long        |
 | triangle, edge+vertex   | 12     | 2^26 = 67 M      | refused: sample      |
 
+Where one cell too many meets at every corner, as on the hyperbolic plane, squares have 12
+neighbours and edge+vertex triangles 15, and neither rule space can be enumerated.
+
 Every rule has a **dual**, its complement under swapping alive and dead (`Rule.complement`):
 `B' = {n-k : k not in S}`, `S' = {n-k : k not in B}`. Running the dual on the complemented grid
 keeps the grids complementary for ever, so a census of one rule per pair (`--rules dual`) covers
-the whole space at half the cost; each record names its `dual`.
+the whole space at half the cost, where every cell is alike (above); each record names its `dual`.
 
 ## `census`: terminal behaviour of rules
 
-For each (rule, torus size, seed): a soup at `--density` is run for `--steps` generations with
+For each (rule, grid size, seed): a soup at `--density` is run for `--steps` generations with
 cycle detection and classified.
 
 | outcome     | meaning                                                              |
@@ -97,15 +143,15 @@ one run give the period spectrum as a function of torus size.
 
 ## `sweep`: survival against initial density
 
-For one rule: at each (torus size, initial density, seed), whether a soup is still alive at
+For one rule: at each (grid size, initial density, seed), whether a soup is still alive at
 generation `steps - 1`. A run stops as soon as its fate is settled: when the grid is empty and
 the empty grid is absorbing (0 not in B), or when a state repeats and the population at the last
 generation can be read off the cycle. Records carry `survived`, `extinction_step`, `rho_final`,
 `period`, `transient` and `stopped_at`.
 
-`--densities` takes numbers and `LO:HI:STEP` ranges. The summary lists, per torus size, the
-densities at which P(survive) crosses 1/2 over every record in the file for that rule and step
-count; a rule can have two (too sparse to start, too dense to survive overcrowding).
+`--densities` takes numbers and `LO:HI:STEP` ranges. The summary lists, per grid size, the
+densities at which P(survive) crosses 1/2 over every record in the file for that rule, surface and
+step count; a rule can have two (too sparse to start, too dense to survive overcrowding).
 `sweeps.survival_table`, `sweeps.critical_densities` and `sweeps.fit_finite_size` (a fit of
 `rho*(L) = rho_inf + a L^(-b)` across sizes) are the analysis helpers.
 
@@ -154,12 +200,12 @@ sizes, which is the property the object census relies on.
 
 ## `damage`: how far one flipped cell's effect spreads
 
-For one rule: at each (torus size, initial density, seed), a soup runs `--warmup` generations,
+For one rule: at each (grid size, initial density, seed), a soup runs `--warmup` generations,
 is copied, `--flips` random cells of the copy are flipped, and both twins are stepped for
 `--steps` generations side by side (the method discovery scores rules with). Each record holds
 `differing`, the number of cells in which the twins differ at every generation, its `final` and
 `peak` fractions, and `healed_at`, the first generation at which the twins agree again: they then
-agree for ever, since single-species dynamics are deterministic. The summary gives, per torus
+agree for ever, since single-species dynamics are deterministic. The summary gives, per grid
 size, the mean final damage and the share of runs that healed.
 
 ## `observe`: numbers with uncertainty
@@ -169,13 +215,15 @@ size, the mean final damage and the share of runs that healed.
 
 | quantity    | from          | per                     | value and interval                         |
 |-------------|---------------|-------------------------|--------------------------------------------|
-| `transient` | census, sweep | rule, torus, density    | median settling time, bootstrap 95%        |
+| `transient` | census, sweep | rule, grid, density     | median settling time, bootstrap 95%        |
 | `survival`  | sweep         | + steps                 | share alive at `steps - 1`, Wilson 95%     |
 | `damage`    | damage        | + steps, flips, warmup  | mean final damage, bootstrap 95%           |
-| `first_repeat` | census, sweep | rule, torus, density | each seed's time, exact or a bound; Kaplan-Meier median |
-| `extinction`   | sweep         | rule, torus, density | the same, and the seeds that can never die |
+| `first_repeat` | census, sweep | rule, grid, density | each seed's time, exact or a bound; Kaplan-Meier median |
+| `extinction`   | sweep         | rule, grid, density | the same, and the seeds that can never die |
 | `damage_curves` | damage       | + steps, flips, warmup | every seed's damage curve (replicates)   |
 | `object_sizes`  | soup         | rule, torus, density, steps | every object's population; each object's count |
+
+Each row is for one surface too, which it names, as a record does, only when it is not a torus.
 
 A seed's settling time is its exact transient (for a soup that dies on a rule with 0 not in B,
 the generation it died). Records of one seed at different caps are merged: runs are
@@ -183,9 +231,9 @@ deterministic, so a seed that settled under any cap is settled, and two settled 
 disagree are an error. A `transient` row with a seed that never repeated is not `complete`: its
 `median` is null, `median_at_least` and `median_at_most` bound what the median could be, and
 `unsettled_seeds` lists the seeds to rerun with a larger `--steps`. Rows carry `size`, the
-square root of the cell count, so square and rectangular tori share one axis. The bootstrap is
+square root of the cell count, so squares and rectangles share one axis. The bootstrap is
 seeded: the same records always give the same rows. `observables.density_series` reads the mean
-density over time of single-species sessions from an `autorun` database.
+density over time of single-species sessions from an `autorun` database, each surface apart.
 
 `first_repeat` and `extinction` are for fitting a law to times some of which are only bounds (a
 censored likelihood, such as Kepler's `likelihood="censored"`), rather than to a median that a
@@ -206,7 +254,11 @@ distinct object appeared, most common first) for the distribution of abundances.
 `experiments.series.count_series` records, for one run, the live cells, cumulative births and
 deaths, and live and dead cells by live-neighbour count at every generation: integer columns for
 a search for conserved quantities. Its bookkeeping identities (live = live(0) + births - deaths,
-and three more) are what such a search should find first on any rule.
+and two more on every surface) are what such a search should find first on any rule. One further
+identity counts each pair of neighbours from both ends: the number of live neighbours, summed over
+all cells, equals the number of neighbours, summed over the live cells. Where every cell has the
+same number of neighbours that is this number times the live cells, an identity between the
+columns; at an edge or a curved corner cells have fewer or more, and it is not.
 
 `experiments.local.local_point` gives, for one soup, every b x b block's **local transient**:
 the first generation from which that block repeats with the soup's period (blocks are in the
@@ -214,7 +266,11 @@ grid's row and column indices, so contiguous patches on every lattice). It runs 
 twice: once to find the transient T and period P, and once more comparing each state with the
 one P generations earlier. The largest local transient is T, and every run checks that. A soup
 that does not repeat within `steps`, or whose period exceeds `max_period`, has none (the
-second pass holds P grids). `run_local` writes one resumable JSONL record per run.
+second pass holds P grids). `run_local` writes one resumable JSONL record per run. On a surface made
+from a sheet, blocks are patches of the sheet and stop at its edge, whatever is joined there; on
+the double torus a block can have a seam inside it (down the middle of the sheet, or along a
+door), and the cells on its two sides are then next to each other on the sheet only. The
+hyperbolic surfaces have no sheet, only a list of cells, and are refused.
 
 `experiments.cost` prices a task before it runs: generations times cells (a cap, so an upper
 bound), and seconds from `measure_seconds_per_step` on this machine.
@@ -299,6 +355,8 @@ record.extinct_at   # the generation each species died out, or None
 
 ## Caveats
 
+- A law found on tori is a law about tori. On a surface with an edge a part of the cells that
+  shrinks only as 1/L lies along it, and on the hyperbolic plane a good part of any patch does.
 - Everything but `experiments.competition` is single-species. With several species the birth
   tie-break is random by default, a repeated state then proves nothing, and
   `run_timeseries(detect_cycles=True)` refuses. With the tie-break set to `standoff` or
